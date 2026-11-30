@@ -5,18 +5,19 @@
  * - 📖 [도서 메타 & 보관함] GET/POST/DELETE /api/storage/books/:id, GET /api/storage/archive/:id (메타 저장 용량 통제 포함)
  * - 📦 [EPUB 바이너리 I/O] 사전·사후 실측 용량 할당량(413) 직렬화 검사 및 GET/HEAD/POST /api/storage/books/:id/epub 스트리밍
  * - 🖼️ [표지 이미지 I/O] 용량 할당량(413) 직렬화 검사 및 /api/storage/covers/* · /api/storage/books/*.webp 직통 매칭
+ * - 🏛️ [파사드 경계 준수] 모든 스토리지 엔진 호출은 src/storageService.js 단일 창구를 경유
  */
 
 import fs from 'fs';
 import path from 'path';
-import { storageService } from '../../storageService.js';
-import { auditLogger } from '../../auditLogger.js';
-import { checkRemoteLibraryAccessible } from '../../services/storage/remoteLibraryEngine.js';
 import {
+  storageService,
+  checkRemoteLibraryAccessible,
   resolveStorageContext,
   sanitizeFileName,
   withUserStorageLock
-} from '../../services/storage/storageContext.js';
+} from '../../storageService.js';
+import { auditLogger } from '../../auditLogger.js';
 import {
   setCorsHeaders,
   sendJsonResponse,
@@ -25,11 +26,11 @@ import {
 
 /**
  * 스냅샷, 도서 메타/EPUB, 보관함 및 표지 이미지 관련 HTTP 요청을 처리합니다.
- * @param {import('http').IncomingMessage} req
- * @param {import('http').ServerResponse} res
- * @param {string} pathname
- * @param {string} clientIp
- * @param {string} userAgent
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {import('http').ServerResponse} res - HTTP 응답 객체
+ * @param {string} pathname - 정규화된 요청 경로
+ * @param {string} clientIp - 클라이언트 IP 주소
+ * @param {string} userAgent - 요청 User-Agent 헤더
  * @param {Object} context - storageAuthGuard에서 검증된 인증 컨텍스트
  * @returns {Promise<boolean>} 라우트 처리 여부
  */

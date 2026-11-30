@@ -1,52 +1,19 @@
 /**
  * @file src/views/adminSharedFoldersTab.js
  * @description 관리자 제어 센터 - 공유 서재 관리 탭 전담 뷰 컴포넌트
- * - 📁 다중 공유 서재 폴더 목록 렌더링 및 권한 상태 표시
- * - 👥 apiKeyManager.getUserListForAdmin() 직통 연동 및 기기별 사용자 메모 배지·KST 최근 접속 표출
- * - 📱 기기별 폴더 칩(Tag) 인터랙티브 토글 UI 및 HTML 이스케이프 방어 적용
+ * - 📁 다중 공유 서재 폴더 목록 렌더링 및 권한 상태 표시 (storageService.getSharedFoldersConfig 단일 창구 연동)
+ * - 👥 apiKeyManager.getUserListForAdmin() 직통 연동 및 resolveDataPath('users') 기반 레거시 스캔
+ * - 📱 기기별 폴더 칩(Tag) 인터랙티브 토글 UI 및 core/htmlUtils.js escapeHtml 적용
  * - 🌐 전체 기기 허용/지정 기기 전용 원클릭 권한 제어 및 이중 등록 방지 락 탑재
  */
 
 import fs from 'fs';
-import { storageService } from '../storageService.js';
+import { storageService, getSharedFoldersConfig } from '../storageService.js';
 import { apiKeyManager } from '../apiKeyManager.js';
+import { resolveDataPath } from '../core/fsUtils.js';
+import { escapeHtml } from '../core/htmlUtils.js';
 
-const SHARED_FOLDERS_CONFIG_FILE = './data/shared_folders.json';
-
-function escapeHtml(str = '') {
-  if (!str || typeof str !== 'string') return '';
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-/**
- * 📂 다중 공유 폴더 설정 안전 조회 헬퍼
- * @param {Object} env 
- * @returns {{ enabled: boolean, folders: Array<{ id: string, name: string, path: string, enabled: boolean, allowedDevices: string[] }> }}
- */
-export function getSharedFoldersConfig(env) {
-  let cfg = { enabled: true, folders: [] };
-  if (fs.existsSync(SHARED_FOLDERS_CONFIG_FILE)) {
-    try {
-      cfg = JSON.parse(fs.readFileSync(SHARED_FOLDERS_CONFIG_FILE, 'utf-8'));
-    } catch (e) {}
-  }
-  const legacyDir = env.SHARED_BOOKS_DIR;
-  if (cfg.folders.length === 0 && legacyDir && fs.existsSync(legacyDir)) {
-    cfg.folders.push({
-      id: 'default',
-      name: '기본 공유 서재',
-      path: legacyDir,
-      enabled: true,
-      allowedDevices: ['*']
-    });
-  }
-  return cfg;
-}
+export { getSharedFoldersConfig };
 
 /**
  * 👥 등록된 모든 사용자 및 기기 목록 정밀 조회 헬퍼
@@ -76,10 +43,11 @@ export function resolveAllUsersAndDevices() {
     });
   }
 
-  // 2차: data/users 디렉터리 내 미등록 레거시 물리 폴더 보조 스캔
-  if (fs.existsSync('./data/users')) {
+  // 2차: data/users 디렉터리 내 미등록 레거시 물리 폴더 보조 스캔 (ROOT_DIR/DATA_DIR 기준)
+  const usersDir = resolveDataPath('users');
+  if (fs.existsSync(usersDir)) {
     try {
-      const dirs = fs.readdirSync('./data/users');
+      const dirs = fs.readdirSync(usersDir);
       dirs.forEach(dirName => {
         if (!processedFolders.has(dirName) && !dirName.startsWith('.')) {
           const devices = typeof apiKeyManager.getUserDevices === 'function' ? apiKeyManager.getUserDevices(dirName) : [];
@@ -90,7 +58,7 @@ export function resolveAllUsersAndDevices() {
           });
         }
       });
-    } catch (e) {}
+    } catch (_) {}
   }
 
   return result;
@@ -98,8 +66,8 @@ export function resolveAllUsersAndDevices() {
 
 /**
  * 📁 공유 서재 다중 폴더 및 기기별 폴더 칩(Tag) 권한 관리 탭 HTML 렌더러
- * @param {Object} env 
- * @returns {string}
+ * @param {Object} env - 환경변수 설정 맵
+ * @returns {string} 공유 서재 관리 탭 HTML 문자열
  */
 export function renderSharedFoldersTab(env) {
   const cfg = getSharedFoldersConfig(env);
@@ -259,7 +227,7 @@ export function renderSharedFoldersTab(env) {
             <label>서버 실제 절대 경로 (우분투 /home/ubuntu/...)</label>
             <div class="input-btn-group">
               <input type="text" id="new-folder-path" placeholder="/home/ubuntu/userbook" autocomplete="off">
-              <button type="button" class="btn-browse" onclick="openFolderPicker('new-folder-path')">찾아보기</button>
+              <button type="button" class="btn-browse" onclick="openFolderPicker('new-folder-path')">🔍 찾아보기</button>
             </div>
           </div>
         </div>

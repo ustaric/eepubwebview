@@ -4,7 +4,7 @@
  * - 🚀 [초슬림 ESM 파사드 아키텍처] 모든 도메인 로직을 서브 라우터(system, auth, admin, storage)로 100% 위임
  * - 🛡️ [글로벌 보안 가드] ALLOWED_HTTP_METHODS(5대 메서드) 405 감사 로그 기록, securityGuard 보안 헤더 주입 및 OPTIONS 프리플라이트 처리
  * - 🧯 [최상위 비동기 예외 방어] 프록시 프로토콜 정규화, 예외 URL 마스킹 및 미포착 라우트 예외 500 JSON 안전 응답 처리
- * - 🚦 [지능형 URL 디스패처] systemRoutes ➔ authRoutes ➔ adminController ➔ storageRoutes 순차 위임
+ * - 🚦 [지능형 URL 디스패처] systemRoutes ➔ authRoutes ➔ adminController(/admin*, /api/admin*, /settings) ➔ storageRoutes 순차 위임
  * - 📊 [백그라운드 자원 감시 & 안전 종료] systemMonitor 가동 및 SIGTERM/SIGINT 수신 시 API 키 접속 이력 디스크 플러시
  */
 
@@ -77,18 +77,23 @@ const server = http.createServer(async (req, res) => {
     // 🧭 도메인 책임별 서브 라우터 순차 디스패치 위임
     // =========================================================================
 
-    // [도메인 1] 시스템 헬스체크 & 실시간 관제 라우터 (/api/health, /api/admin/system-stats, /api/admin/discord-webhook)
+    // [도메인 1] 시스템 헬스체크 라우터 (/api/health)
     if (await handleSystemRoute(req, res, pathname, reqUrl, clientIp, userAgent)) {
       return;
     }
 
-    // [도메인 2] Google OAuth & 6자리 OTP 인증 라우터 (/auth/google/*, /api/auth/otp/*, /api/access-token)
+    // [도메인 2] Google OAuth & 기기/OTP 인증 라우터 (/auth/google/*, /api/auth/*, /api/access-token)
     if (await handleAuthRoute(req, res, pathname, reqUrl, clientIp, userAgent, protocol, host)) {
       return;
     }
 
-    // [도메인 3] 관리자 인증 & 대시보드 라우터 (/admin/*, /settings)
-    if (pathname.startsWith('/admin') || pathname === '/settings') {
+    // [도메인 3] 관리자 인증·관제·대시보드 라우터 (/admin/*, /api/admin/*, /settings)
+    if (
+      pathname.startsWith('/admin') ||
+      pathname.startsWith('/api/admin/') ||
+      pathname === '/api/admin' ||
+      pathname === '/settings'
+    ) {
       const handled = await handleAdminRoute(req, res, pathname, clientIp, userAgent);
       if (handled) return;
     }
@@ -163,7 +168,7 @@ process.on('SIGINT', () => handleGracefulShutdown('SIGINT'));
 // 서버 구동 및 백그라운드 자원 감시 루프 시작
 server.listen(config.port, config.host, () => {
   console.log('====================================================');
-  console.log(`🚀 Personal EPUB Server 가 구동되었습니다.`);
+  console.log('🚀 Personal EPUB Server 가 구동되었습니다.');
   console.log(`   - 바인딩: http://${config.host}:${config.port}`);
   console.log(`   - 제어 센터: http://${config.host}:${config.port}/admin`);
   console.log(`   - 허용 출처: ${config.security.allowedOrigin}`);

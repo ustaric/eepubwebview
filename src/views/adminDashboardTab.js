@@ -7,26 +7,12 @@
  * - 👥 [사용자 칼럼 표출] 활동 로그 및 크래시 리포트 테이블에 사용자 서재/소유 폴더 칼럼 완벽 표출
  * - ↔️ [가로/세로 2D 스크롤 박스] max-height: 400px (10행 기준) + overflow: auto 로 오른쪽 끝 잘림 방지
  * - 📌 [스티키 헤더 탑재] 스크롤을 내려도 thead th가 상단에 고정되어 가독성 극대화
- * - 💾 [디스크 및 도서 메트릭] 활성/보관 도서 권수 및 실측 디스크 용량 현황 카드
+ * - 💾 [디스크 및 도서 메트릭] 활성/보관 도서 권수 및 실측 디스크 용량 현황 카드 (core/htmlUtils.js escapeHtml 적용)
  */
 
 import { auditLogger } from '../auditLogger.js';
 import { systemMonitor } from '../systemMonitor.js';
-
-/**
- * HTML 특수문자 이스케이프 헬퍼
- * @param {string} str 
- * @returns {string}
- */
-function escapeHtml(str = '') {
-  if (!str || typeof str !== 'string') return '';
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+import { escapeHtml } from '../core/htmlUtils.js';
 
 /**
  * 📊 [탭 1] 관제 대시보드 HTML 템플릿 렌더러

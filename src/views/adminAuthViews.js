@@ -2,18 +2,10 @@
  * @file src/views/adminAuthViews.js
  * @description 관리자 인증 화면(로그인 및 Google 직통 연동 리디렉터) 순수 HTML 템플릿 렌더러
  * - ⚡ [Google 비밀번호 관문 영구 제거] renderAuthGateHtml: 비밀번호 입력창 없이 Google 로그인으로 0초 즉시 자동 점프
- * - 🔑 [관리자 로그인] renderLoginPageHtml: 최초 설정 및 일상 로그인을 지원하는 비밀번호 관문 화면 보존 (errorMessage 이스케이프 적용)
+ * - 🔑 [관리자 로그인] renderLoginPageHtml: 최초 설정 및 일상 로그인을 지원하는 비밀번호 관문 화면 보존 (core/htmlUtils.js escapeHtml 적용)
  */
 
-function escapeHtml(str = '') {
-  if (!str || typeof str !== 'string') return '';
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+import { escapeHtml } from '../core/htmlUtils.js';
 
 /**
  * ⚡ [비밀번호 관문 영구 제거] Google 로그인 직통 자동 이동 HTML 렌더러
@@ -98,8 +90,8 @@ export function renderAuthGateHtml() {
 
 /**
  * 🔑 관리자 로그인 화면 HTML 렌더러 (관리자 제어 센터 진입용 - 보존)
- * @param {string|null} [errorMessage=null] 
- * @param {boolean} [isInitialSetup=false] 
+ * @param {string|null} [errorMessage=null] - 표시할 오류 메시지
+ * @param {boolean} [isInitialSetup=false] - 최초 비밀번호 설정 여부
  * @returns {string} 완성된 HTML 문자열
  */
 export function renderLoginPageHtml(errorMessage = null, isInitialSetup = false) {

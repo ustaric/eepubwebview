@@ -3,6 +3,7 @@
  * @description 관리자 디렉터리 트리 탐색, 권한 실측, 외부 공유 서재 스캔 및 서버 내부 0초 도서 직통 복사(Import) 엔진
  * - 🔍 [디렉터리 트리 & 권한 실측] testDirectoryPermissions 및 getDirectoryTree로 관리자 탐색기 제어
  * - 🛡️ [O(1) 권한 판정 SSOT] checkRemoteLibraryAccessible로 도서 재귀 스캔 없이 기기별 공유 도서함 접근 가능 여부 판정
+ * - 📁 [절대경로 일원화] shared_folders.json 위치를 process.cwd() 대신 resolveDataPath('shared_folders.json')로 고정
  * - 📚 [공유 폴더 도서 재귀 스캔] getRemoteBooks로 외부 라이브러리 내 .epub/.txt 도서 실시간 수집
  * - ⚡ [서버 내부 0초 직통 복사 & 용량 통제] importRemoteBookToLibrary로 quotaBytes 실측 검증 후 books/ 안착 및 기존 기록 보존
  * - 🛡️ [확장자 & 심볼릭 링크 보안] isAllowedBookFile 및 resolveSafeRelativePath로 탈출 시도 실측 차단
@@ -11,6 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import { validateSafePath, isAllowedBookFile } from '../../securityGuard.js';
+import { resolveDataPath } from '../../core/fsUtils.js';
 import {
   sanitizeFileName,
   resolveSafeRelativePath,
@@ -20,8 +22,13 @@ import {
 } from './storageContext.js';
 import { getBookMetadata, saveBookMetadata } from './bookStorageEngine.js';
 
-// 📁 다중 공유 폴더 설정 저장 파일 경로
-const SHARED_FOLDERS_CONFIG_FILE = './data/shared_folders.json';
+/**
+ * 다중 공유 폴더 설정 JSON 파일의 절대 경로를 반환합니다.
+ * @returns {string} shared_folders.json 절대 경로
+ */
+function getSharedFoldersConfigFilePath() {
+  return resolveDataPath('shared_folders.json');
+}
 
 /**
  * 💾 다중 공유 폴더 설정 안전 저장 헬퍼
@@ -30,9 +37,10 @@ const SHARED_FOLDERS_CONFIG_FILE = './data/shared_folders.json';
  */
 export function saveSharedFoldersConfig(config) {
   try {
-    const dir = path.dirname(SHARED_FOLDERS_CONFIG_FILE);
+    const configFile = getSharedFoldersConfigFilePath();
+    const dir = path.dirname(configFile);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(SHARED_FOLDERS_CONFIG_FILE, JSON.stringify(config, null, 2), 'utf-8');
+    fs.writeFileSync(configFile, JSON.stringify(config, null, 2), 'utf-8');
   } catch (e) {
     console.error('❌ [StorageService] shared_folders.json 저장 실패:', e.message);
   }
@@ -44,11 +52,12 @@ export function saveSharedFoldersConfig(config) {
  * @returns {{ enabled: boolean, folders: Array<{ id: string, name: string, path: string, enabled: boolean, allowedDevices: string[] }> }}
  */
 export function getSharedFoldersConfig(env = {}) {
+  const configFile = getSharedFoldersConfigFilePath();
   let config = { enabled: true, folders: [] };
 
-  if (fs.existsSync(SHARED_FOLDERS_CONFIG_FILE)) {
+  if (fs.existsSync(configFile)) {
     try {
-      const raw = fs.readFileSync(SHARED_FOLDERS_CONFIG_FILE, 'utf-8');
+      const raw = fs.readFileSync(configFile, 'utf-8');
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         config = {
@@ -119,7 +128,7 @@ export function checkRemoteLibraryAccessible(env = {}, { isRootAdmin = false, de
 
 /**
  * 특정 디렉터리의 존재 여부, 접근 권한 실측 검사
- * @param {string} dirPath 
+ * @param {string} dirPath - 검사할 디렉터리 경로
  * @returns {{ exists: boolean, readable: boolean, isDirectory: boolean, error?: string }}
  */
 export function testDirectoryPermissions(dirPath) {
@@ -151,7 +160,7 @@ export function testDirectoryPermissions(dirPath) {
 
 /**
  * 관리자 지정 폴더의 하위 디렉터리 목록 트리 반환
- * @param {string} [targetPath='/'] 
+ * @param {string} [targetPath='/'] - 탐색 기준 경로
  * @returns {{ currentPath: string, parentPath: string|null, directories: Array<Object> }}
  */
 export function getDirectoryTree(targetPath = '/') {
@@ -176,7 +185,7 @@ export function getDirectoryTree(targetPath = '/') {
       try {
         fs.accessSync(subDirPath, fs.constants.R_OK);
         readable = true;
-      } catch (e) {
+      } catch (_) {
         readable = false;
       }
 
@@ -201,8 +210,8 @@ export function getDirectoryTree(targetPath = '/') {
 
 /**
  * 공유 폴더 내 EPUB/TXT 도서 재귀 스캔
- * @param {string} sharedDir 
- * @returns {Array<Object>}
+ * @param {string} sharedDir - 스캔할 공유 폴더 경로
+ * @returns {Array<Object>} 발견된 도서 메타데이터 목록
  */
 export function getRemoteBooks(sharedDir) {
   if (!sharedDir || !fs.existsSync(sharedDir)) {
@@ -241,7 +250,7 @@ export function getRemoteBooks(sharedDir) {
                   sizeMb: (stat.size / (1024 * 1024)).toFixed(2) + ' MB',
                   mtime: stat.mtime.toISOString()
                 });
-              } catch (statErr) {}
+              } catch (_) {}
             }
           }
         }
@@ -259,8 +268,8 @@ export function getRemoteBooks(sharedDir) {
 
 /**
  * 공유 폴더 내 특정 도서의 안전 실물 파일 경로 반환
- * @param {string} sharedDir 
- * @param {string} relativeFilePath 
+ * @param {string} sharedDir - 공유 폴더 절대 경로
+ * @param {string} relativeFilePath - 공유 폴더 내 상대 경로
  * @returns {{ filePath: string, size: number, fileName: string } | null}
  */
 export function getRemoteBookFilePath(sharedDir, relativeFilePath) {
@@ -285,7 +294,7 @@ export function getRemoteBookFilePath(sharedDir, relativeFilePath) {
       size: stat.size,
       fileName: path.basename(safeFullPath)
     };
-  } catch (e) {
+  } catch (_) {
     return null;
   }
 }
@@ -359,7 +368,7 @@ export function importRemoteBookToLibrary(sharedDir, relativeFilePath, userFolde
 
   fs.copyFileSync(safeSourcePath, targetEpubPath);
 
-  console.log(`⚡ [StorageService:Import] 서버 내부 0초 도서 복사 완료 (언더바 규격):`, {
+  console.log('⚡ [StorageService:Import] 서버 내부 0초 도서 복사 완료 (언더바 규격):', {
     originalSource: safeSourcePath,
     targetDestination: targetEpubPath,
     existsOnDisk: fs.existsSync(targetEpubPath),

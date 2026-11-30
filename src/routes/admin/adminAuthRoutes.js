@@ -2,7 +2,7 @@
  * @file src/routes/admin/adminAuthRoutes.js
  * @description 관리자 로그인, 로그아웃 및 대시보드 HTML 화면 라우터
  * - 🔒 [SSOT 위임] 세션·쿠키·로그인 브루트포스 상태는 src/core/adminSession.js가 단독 소유하고 하위 호환 재수출만 유지
- * - 🛡️ [상수 시간 비교 & 바디 제한] safeCompareSecret 및 readRequestBodyBuffer(1MB)로 타이밍/메모리 공격 방어
+ * - 🛡️ [상수 시간 비교 & 바디 제한] safeCompareSecret 및 readRequestBodyBuffer(1MB)로 타이밍/메모리 공격 방어 (413 Connection: close)
  * - 🖥️ [화면 렌더링] GET /admin, /settings 요청 시 로그인 페이지 또는 관리자 콘솔 HTML 반환
  */
 
@@ -100,7 +100,7 @@ export async function handleAdminAuthRoute(req, res, pathname, clientIp, userAge
       res.end(html);
       return true;
     } catch (err) {
-      const isPayloadTooLarge = String(err?.message || '').includes('한도');
+      const isPayloadTooLarge = Boolean(err?.statusCode === 413 || err?.code === 'PAYLOAD_TOO_LARGE' || String(err?.message || '').includes('한도'));
       console.error('❌ [AdminController:LoginError] 로그인 처리 중 예외 발생:', err);
       if (!res.headersSent && !res.writableEnded) {
         const statusCode = isPayloadTooLarge ? 413 : 500;
@@ -108,7 +108,10 @@ export async function handleAdminAuthRoute(req, res, pathname, clientIp, userAge
           ? '요청 크기가 허용 한도(1MB)를 초과했습니다.'
           : '로그인 처리 중 서버 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.';
         const html = renderLoginPageHtml(message, false);
-        res.writeHead(statusCode, { 'Content-Type': 'text/html; charset=utf-8' });
+        const headers = isPayloadTooLarge
+          ? { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' }
+          : { 'Content-Type': 'text/html; charset=utf-8' };
+        res.writeHead(statusCode, headers);
         res.end(html);
       }
       return true;

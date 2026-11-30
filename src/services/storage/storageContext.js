@@ -6,25 +6,29 @@
  * - 👥 [다중 사용자 샌드박스 스코핑] resolveStorageContext로 data/users/{userFolder} 완전 격리 (crash-reports 포함)
  * - 📊 [사용자 용량 한도 실측] checkUserStorageQuota로 덮어쓰기 순증가분 기반 할당량 통제 및 withUserStorageLock 동시성 직렬화
  * - 🔒 [보안 경로 검증] resolveSafeRelativePath로 심볼릭 링크 및 Path Traversal 실측 차단
- * - ✍️ [충돌 없는 원자적 쓰기] writeJsonSafely 임시 파일명 난수 접미사 적용으로 동시 쓰기 ENOENT 방어
+ * - 📁 [fsUtils 공용 연동] ensureDir, readJsonSafely, writeJsonSafely, getDirectorySize 및 DATA_DIR 격리 지원 통합
  */
 
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { validateSafePath } from '../../securityGuard.js';
+import {
+  ROOT_DIR,
+  resolveDataPath,
+  ensureDir,
+  readJsonSafely,
+  writeJsonSafely,
+  getDirectorySize
+} from '../../core/fsUtils.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-// src/services/storage/ -> src/services/ -> src/ -> 프로젝트 루트
-export const ROOT_DIR = path.resolve(__dirname, '../../..');
+export { ROOT_DIR, ensureDir, readJsonSafely, writeJsonSafely };
 
 // 기본 최상위 디렉터리 (루트 관리자 및 Fallback용)
-export const BASE_BOOKS_DIR = path.resolve(ROOT_DIR, 'data/books');
-export const BASE_SETTINGS_DIR = path.resolve(ROOT_DIR, 'data/settings');
-export const BASE_ARCHIVE_DIR = path.resolve(ROOT_DIR, 'data/archive');
-export const CRASH_REPORTS_DIR = path.resolve(ROOT_DIR, 'data/crash-reports');
-export const USERS_DIR = path.resolve(ROOT_DIR, 'data/users');
+export const BASE_BOOKS_DIR = resolveDataPath('books');
+export const BASE_SETTINGS_DIR = resolveDataPath('settings');
+export const BASE_ARCHIVE_DIR = resolveDataPath('archive');
+export const CRASH_REPORTS_DIR = resolveDataPath('crash-reports');
+export const USERS_DIR = resolveDataPath('users');
 
 // 🔒 사용자별 쓰기/쿼터 검사 직렬화 큐 (동시 업로드 레이스 컨디션 방어)
 const userWriteQueues = new Map();
@@ -33,7 +37,7 @@ const userWriteQueues = new Map();
  * 🛡️ [경로 소독 및 언더바(_) 웹뷰 규격 일치화 헬퍼]
  * OS 파일시스템 금지 문자(< > : " / \ | ? *) 및 Path Traversal을 방어하면서,
  * 대괄호([]) 및 소괄호(())를 보존하고 공백(\s+)만 언더바(_)로 치환하여 웹뷰 규격과 100% 일치시킵니다.
- * @param {string} rawName 
+ * @param {string} [rawName=''] - 원본 파일명 또는 도서 ID
  * @returns {string} 소독 및 언더바 처리된 표준 파일명
  */
 export function sanitizeFileName(rawName = '') {
@@ -50,7 +54,7 @@ export function sanitizeFileName(rawName = '') {
  * 2. 원본 공백 규격
  * 3. 과거 서버 구버전 규격 (대괄호가 _ 로 치환되어 남아있던 찌꺼기 파일 하위 호환)
  * 4. Linux NFD / NFC 자모 분리 방어 후보
- * @param {string} baseName 
+ * @param {string} [baseName=''] - 기준 파일명 또는 도서 ID
  * @returns {Array<string>} 교차 탐색용 파일명 후보군
  */
 export function generateFilenameCandidates(baseName = '') {
@@ -85,8 +89,8 @@ export function generateFilenameCandidates(baseName = '') {
 /**
  * 🛡️ [상대 경로 안전 검증 헬퍼 - securityGuard 연동 실측]
  * 공유 폴더 내부 상대 경로가 심볼릭 링크나 상위 탐색을 통해 루트를 벗어나지 못하도록 실물 realpath 검증
- * @param {string} baseDir 
- * @param {string} relativePath 
+ * @param {string} baseDir - 기준 루트 디렉터리
+ * @param {string} [relativePath=''] - 검증할 상대 경로
  * @returns {string|null} 유효한 절대 실물 경로 또는 null
  */
 export function resolveSafeRelativePath(baseDir, relativePath = '') {
@@ -100,102 +104,41 @@ export function resolveSafeRelativePath(baseDir, relativePath = '') {
 }
 
 /**
- * 디렉터리가 없을 경우 자동 생성 보장
- * @param {string} dirPath 
- */
-export function ensureDir(dirPath) {
-  if (!fs.existsSync(dirPath)) {
-    fs.mkdirSync(dirPath, { recursive: true, mode: 0o755 });
-  }
-}
-
-/**
- * JSON 파일 안전 읽기 헬퍼
- * @param {string} filePath 
- * @returns {any|null}
- */
-export function readJsonSafely(filePath) {
-  try {
-    if (!fs.existsSync(filePath)) return null;
-    const content = fs.readFileSync(filePath, 'utf-8');
-    if (!content || !content.trim()) return null;
-    return JSON.parse(content);
-  } catch (err) {
-    console.warn(`⚠️ [StorageService] JSON 파싱 경고 ('${path.basename(filePath)}'):`, err.message);
-    return null;
-  }
-}
-
-/**
- * JSON 파일 원자적 쓰기 헬퍼 (동시 쓰기 충돌 방지를 위한 난수 접미사 적용)
- * @param {string} filePath 
- * @param {any} data 
- */
-export function writeJsonSafely(filePath, data) {
-  ensureDir(path.dirname(filePath));
-  const tempPath = `${filePath}.tmp_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-  const jsonStr = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
-  try {
-    fs.writeFileSync(tempPath, jsonStr, 'utf-8');
-    fs.renameSync(tempPath, filePath);
-  } catch (err) {
-    try {
-      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
-    } catch (_) {}
-    throw err;
-  }
-}
-
-/**
- * 특정 디렉터리의 실측 용량(Byte) 계산
- * @param {string} dirPath 
- * @returns {number}
+ * 특정 디렉터리의 실측 용량(Byte) 계산 (fsUtils.getDirectorySize 위임)
+ * @param {string} dirPath - 측정할 디렉터리 경로
+ * @returns {number} 총 바이트 수
  */
 export function calculateDirSizeBytes(dirPath) {
-  if (!fs.existsSync(dirPath)) return 0;
-  let totalBytes = 0;
-  try {
-    const files = fs.readdirSync(dirPath, { withFileTypes: true });
-    for (const f of files) {
-      const fullPath = path.join(dirPath, f.name);
-      if (f.isDirectory()) {
-        totalBytes += calculateDirSizeBytes(fullPath);
-      } else if (f.isFile()) {
-        try {
-          totalBytes += fs.statSync(fullPath).size;
-        } catch (e) {}
-      }
-    }
-  } catch (e) {}
-  return totalBytes;
+  return getDirectorySize(dirPath);
 }
 
 /**
  * 👥 [사용자 전용 디렉터리 경로 동적 해석 헬퍼]
  * userFolder가 지정되면 data/users/{userFolder}/books, settings, archive, crash-reports 반환
  * userFolder가 없으면 기존 최상위 data/books, settings, archive, crash-reports 반환 (관리자 호환)
- * @param {string|null} [userFolder=null] 
+ * @param {string|null} [userFolder=null] - 사용자 폴더명
  * @returns {{ booksDir: string, settingsDir: string, archiveDir: string, crashReportsDir: string, userRoot: string }}
  */
 export function resolveStorageContext(userFolder = null) {
   if (!userFolder || typeof userFolder !== 'string') {
     return {
-      booksDir: BASE_BOOKS_DIR,
-      settingsDir: BASE_SETTINGS_DIR,
-      archiveDir: BASE_ARCHIVE_DIR,
-      crashReportsDir: CRASH_REPORTS_DIR,
+      booksDir: resolveDataPath('books'),
+      settingsDir: resolveDataPath('settings'),
+      archiveDir: resolveDataPath('archive'),
+      crashReportsDir: resolveDataPath('crash-reports'),
       userRoot: ROOT_DIR
     };
   }
 
+  const usersDir = resolveDataPath('users');
   const cleanFolder = path.basename(userFolder.trim());
   if (!cleanFolder || cleanFolder === '.' || cleanFolder === '..') {
     console.warn(`⛔ [SecurityGuard Blocked] 허용되지 않은 사용자 폴더명: '${userFolder}'`);
     throw new Error('UNAUTHORIZED_USER_STORAGE_PATH');
   }
 
-  const safeCheck = validateSafePath(USERS_DIR, cleanFolder);
-  const resolvedUsersDir = fs.existsSync(USERS_DIR) ? fs.realpathSync(USERS_DIR) : path.resolve(USERS_DIR);
+  const safeCheck = validateSafePath(usersDir, cleanFolder);
+  const resolvedUsersDir = fs.existsSync(usersDir) ? fs.realpathSync(usersDir) : path.resolve(usersDir);
   if (!safeCheck.safe || !safeCheck.realPath || safeCheck.realPath === resolvedUsersDir) {
     console.warn(`⛔ [SecurityGuard Blocked] 유효하지 않은 사용자 폴더 접근: '${userFolder}'`);
     throw new Error('UNAUTHORIZED_USER_STORAGE_PATH');
@@ -218,9 +161,9 @@ export function resolveStorageContext(userFolder = null) {
  * 🔒 [사용자별 디스크 쓰기·쿼터 검증 직렬화 락]
  * 동일 사용자 폴더의 동시 업로드 요청이 용량 검사를 동시 통과하는 레이스 컨디션을 방지합니다.
  * @template T
- * @param {string|null} userFolder
- * @param {() => (T | Promise<T>)} taskFn
- * @returns {Promise<T>}
+ * @param {string|null} userFolder - 사용자 폴더명
+ * @param {() => (T | Promise<T>)} taskFn - 직렬 실행할 작업 함수
+ * @returns {Promise<T>} 작업 반환값
  */
 export async function withUserStorageLock(userFolder, taskFn) {
   if (!userFolder || typeof userFolder !== 'string') {
@@ -250,9 +193,9 @@ export async function withUserStorageLock(userFolder, taskFn) {
 /**
  * 📊 [사용자 저장 용량 한도 실측 검사]
  * 기존 파일을 덮어쓰는 경우(existingFilePath / existingPaths) 실제 순증가분만 반영해 오탐을 방지합니다.
- * @param {string} userFolder 
- * @param {number} incomingBytes - 저장하려는 파일 바이트 수
- * @param {number} quotaBytes - 사용자 할당 용량 바이트 수
+ * @param {string} userFolder - 사용자 폴더명
+ * @param {number} [incomingBytes=0] - 저장하려는 파일 바이트 수
+ * @param {number} [quotaBytes=1073741824] - 사용자 할당 용량 바이트 수
  * @param {{ existingFilePath?: string|null, existingPaths?: string[] }} [options={}] - 덮어쓰기 대상 기존 파일 경로 옵션
  * @returns {{ allowed: boolean, currentBytes: number, quotaBytes: number, remainingBytes: number, netIncomingBytes?: number }}
  */

@@ -5,17 +5,18 @@
  * - ⚡ [서버 내부 0초 복사] POST /api/storage/remote-library/import 폴더·기기 권한 및 용량(413) 직렬화 검증 후 직통 복사
  * - 📚 [공유 도서 목록 조회] GET /api/storage/remote-library 기기별 허용 폴더 필터링 및 목록 수집
  * - 📖 [스트리밍 다운로드] GET /api/storage/remote-library/download 경로 탈출 방어 및 스트리밍 전송
+ * - 🏛️ [파사드 경계 준수] 모든 스토리지 엔진 호출은 src/storageService.js 단일 창구를 경유
  */
 
 import fs from 'fs';
 import path from 'path';
-import { storageService } from '../../storageService.js';
-import { auditLogger } from '../../auditLogger.js';
 import {
+  storageService,
   getSharedFoldersConfig,
-  saveSharedFoldersConfig
-} from '../../services/storage/remoteLibraryEngine.js';
-import { withUserStorageLock } from '../../services/storage/storageContext.js';
+  saveSharedFoldersConfig,
+  withUserStorageLock
+} from '../../storageService.js';
+import { auditLogger } from '../../auditLogger.js';
 import {
   setCorsHeaders,
   sendJsonResponse,
@@ -24,8 +25,8 @@ import {
 
 /**
  * 안전한 Content-Length 산출 헬퍼
- * @param {number} size
- * @returns {number}
+ * @param {number} size - 파일 크기(Byte)
+ * @returns {number} 0 이상 안전 정수 크기
  */
 function infoSizeFallback(size) {
   return Number.isFinite(size) && size >= 0 ? size : 0;
@@ -33,12 +34,12 @@ function infoSizeFallback(size) {
 
 /**
  * 관리자 공유 폴더 설정 및 공유 도서 라이브러리 관련 HTTP 요청을 처리합니다.
- * @param {import('http').IncomingMessage} req
- * @param {import('http').ServerResponse} res
- * @param {string} pathname
- * @param {URL} reqUrl
- * @param {string} clientIp
- * @param {string} userAgent
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {import('http').ServerResponse} res - HTTP 응답 객체
+ * @param {string} pathname - 정규화된 요청 경로
+ * @param {URL} reqUrl - 파싱된 요청 URL 객체
+ * @param {string} clientIp - 클라이언트 IP 주소
+ * @param {string} userAgent - 요청 User-Agent 헤더
  * @param {Object} context - storageAuthGuard에서 검증된 인증 컨텍스트
  * @returns {Promise<boolean>} 라우트 처리 여부
  */

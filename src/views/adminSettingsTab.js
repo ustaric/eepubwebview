@@ -8,34 +8,25 @@
  * - 🔑 [Google OAuth 연동] 토큰 보유 상태 표출 및 로그인 링크
  * - 📁 [스토리지 모드 토글] 개인 서버 자체 저장소 모드 On/Off 스위치
  * - 📚 [공유 라이브러리 지정] 공유 도서 폴더 경로 입력 및 실측 권한 배지
- * - 🛠️ [시스템 상세 설정 폼] PORT, HOST, CORS, 구글 인증키, 관리자 비밀번호 변경 등 환경변수 폼 (escapeHtml 적용)
+ * - 🛠️ [시스템 상세 설정 폼] PORT, HOST, CORS, 구글 인증키, 관리자 비밀번호 변경 등 환경변수 폼 (core/htmlUtils.js escapeHtml 적용)
  */
 
 import { maskSecretValue } from '../envManager.js';
+import { escapeHtml } from '../core/htmlUtils.js';
 
 // 공식 깃허브 저장소 주소
 const GITHUB_REPO_URL = 'https://github.com/ustaric/refresh-server';
 
-function escapeHtml(str = '') {
-  if (!str || typeof str !== 'string') return '';
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 /**
  * ⚙️ [탭 2] 시스템 설정 HTML 템플릿 렌더러
- * @param {Object} params
- * @param {Record<string, string>} [params.env={}]
- * @param {Object} [params.config={}]
- * @param {string} [params.currentServerUrl='']
- * @param {string} [params.redirectUri='']
- * @param {boolean} [params.hasToken=false]
- * @param {string} [params.sharedDirBadge='']
- * @returns {string}
+ * @param {Object} params - 렌더링 파라미터
+ * @param {Record<string, string>} [params.env={}] - 환경변수 설정 맵
+ * @param {Object} [params.config={}] - 전역 설정 객체
+ * @param {string} [params.currentServerUrl=''] - 현재 서버 URL
+ * @param {string} [params.redirectUri=''] - Google OAuth Redirect URI
+ * @param {boolean} [params.hasToken=false] - Refresh Token 보유 여부
+ * @param {string} [params.sharedDirBadge=''] - 공유 디렉터리 상태 배지 HTML
+ * @returns {string} 시스템 설정 탭 HTML 문자열
  */
 export function renderSettingsTab({
   env = {},

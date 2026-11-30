@@ -4,13 +4,14 @@
  * - 🚦 [요청 제한 & 모드 확인] 분당 600회 Rate Limit 및 STORAGE_MODE === 'true' 검증
  * - 🔒 [Root / User API 키 인증] 상수 시간 Root 키 비교, 빈 키 차단, 만료·폐기 키 거부 및 공용 폴백 우회 차단
  * - 📱 [기기 화이트리스트 & 토큰 검증] X-Device-Id 형식·예약어, verifyAndTouchDevice(토큰·차단·한도·미등록) 검증
+ * - 🔌 [역참조 차단] adminController 대신 src/core/adminSession.js 직접 참조
  * - 🧭 [최소 권한 컨텍스트 반환] Fail-Closed 샌드박스 검증 후 하위 라우터가 사용할 authContext 반환
  */
 
 import { auditLogger } from '../../auditLogger.js';
 import { apiKeyManager } from '../../apiKeyManager.js';
 import { readEnvFile } from '../../envManager.js';
-import { isAuthenticated } from '../../adminController.js';
+import { isAuthenticated } from '../../core/adminSession.js';
 import {
   extractApiKey,
   extractDeviceInfo,
@@ -25,8 +26,8 @@ const FORBIDDEN_DEVICE_KEYS = new Set(['__proto__', 'constructor', 'prototype', 
 
 /**
  * 🔍 요청 출처(Origin 또는 Referer origin) 안전 추출 헬퍼
- * @param {import('http').IncomingMessage} req
- * @returns {string}
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @returns {string} 정규화된 출처 문자열
  */
 function getSafeOriginLabel(req) {
   if (req.headers.origin) return String(req.headers.origin).trim();
@@ -42,9 +43,9 @@ function getSafeOriginLabel(req) {
 
 /**
  * 🔍 민감 원문 없이 인증 헤더 상태 태그만 산출하는 진단 헬퍼
- * @param {import('http').IncomingMessage} req
- * @param {URL} reqUrl
- * @returns {string}
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {URL} reqUrl - 파싱된 요청 URL 객체
+ * @returns {string} 진단용 상태 태그 문자열
  */
 function getAuthDiagnosticState(req, reqUrl) {
   const rawApiHeader = req.headers['x-api-key'];
@@ -66,9 +67,9 @@ function getAuthDiagnosticState(req, reqUrl) {
 
 /**
  * 🛡️ API 키 헤더/Bearer/쿼리가 명시되었으나 공백·빈 문자열인지 판별합니다.
- * @param {import('http').IncomingMessage} req
- * @param {URL} reqUrl
- * @returns {boolean}
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {URL} reqUrl - 파싱된 요청 URL 객체
+ * @returns {boolean} 명시적 빈 API 키 여부
  */
 function hasExplicitEmptyApiKey(req, reqUrl) {
   if (req.headers['x-api-key'] !== undefined && !String(req.headers['x-api-key']).trim()) {
@@ -89,12 +90,12 @@ function hasExplicitEmptyApiKey(req, reqUrl) {
 
 /**
  * 자체 스토리지 요청의 공통 보안·인증·기기 화이트리스트를 검증하고 컨텍스트를 반환합니다.
- * @param {import('http').IncomingMessage} req
- * @param {import('http').ServerResponse} res
- * @param {string} pathname
- * @param {URL} reqUrl
- * @param {string} clientIp
- * @param {string} userAgent
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {import('http').ServerResponse} res - HTTP 응답 객체
+ * @param {string} pathname - 정규화된 요청 경로
+ * @param {URL} reqUrl - 파싱된 요청 URL 객체
+ * @param {string} clientIp - 클라이언트 IP 주소
+ * @param {string} userAgent - 요청 User-Agent 헤더
  * @returns {{ handled: boolean, context: Object|null }}
  */
 export function authenticateStorageRequest(req, res, pathname, reqUrl, clientIp, userAgent) {

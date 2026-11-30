@@ -7,7 +7,7 @@
  * - 🔒 [OTP 무차별 대입 방어] 1분 내 5회 실패 시 10분 강제 락 및 실시간 대기 시간(분) 산출
  * - 🔑 [인증 식별자 지능형 추출] Header(X-API-KEY / Authorization Bearer) 및 URL Query(?apiKey) 통합 파싱
  * - 📱 [기기 식별 헤더 정규화] X-Device-Id, X-Device-Name, X-Device-Token 안전 추출
- * - 📦 [차등 바디 수신 버퍼] 스트리밍 청크 누적 및 한도 초과 즉시 연결 파기(Fail-Safe)
+ * - 📦 [차등 바디 수신 버퍼] 한도 초과 시 버퍼 폐기 + req.pause() + 413 상태코드 에러 반환으로 안전한 413 응답 보장
  * - 🔄 [동적 READER_URL & XSS 방어] sendHtmlResponse에서 최신 READER_URL 참조 및 htmlUtils.escapeHtml 적용
  */
 
@@ -376,7 +376,8 @@ export function sendHtmlResponse(req, res, statusCode, title, message, isSuccess
 }
 
 /**
- * 요청 바디(Body)를 Buffer로 안전하게 수신합니다. (최대 바이트 초과 시 연결 즉각 파기)
+ * 요청 바디(Body)를 Buffer로 안전하게 수신합니다.
+ * 최대 바이트 초과 시 누적 버퍼를 즉시 해제하고 스트림을 일시중지(req.pause)해 호출자가 413 응답을 정상 송신할 수 있게 합니다.
  * @param {import('http').IncomingMessage} req - HTTP 요청 객체
  * @param {number} [maxBytes=5242880] - 최대 허용 바이트 수 (기본 5MB)
  * @returns {Promise<Buffer>} 수신 완료된 전체 바디 버퍼
@@ -392,8 +393,14 @@ export function readRequestBodyBuffer(req, maxBytes = 5242880) {
       received += chunk.length;
       if (received > maxBytes) {
         settled = true;
-        req.destroy();
-        reject(new Error(`요청 크기가 한도(${(maxBytes / 1024 / 1024).toFixed(1)}MB)를 초과했습니다.`));
+        chunks.length = 0;
+        if (typeof req.pause === 'function') {
+          req.pause();
+        }
+        const err = new Error(`요청 크기가 한도(${(maxBytes / 1024 / 1024).toFixed(1)}MB)를 초과했습니다.`);
+        err.statusCode = 413;
+        err.code = 'PAYLOAD_TOO_LARGE';
+        reject(err);
       } else {
         chunks.push(chunk);
       }
@@ -408,6 +415,7 @@ export function readRequestBodyBuffer(req, maxBytes = 5242880) {
     req.on('error', (err) => {
       if (settled) return;
       settled = true;
+      chunks.length = 0;
       reject(err);
     });
   });

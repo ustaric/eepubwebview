@@ -4,7 +4,7 @@
  * - 🎨 [슬림 다크 스크롤바 & 공통 모달/상태배지 CSS 완비] .modal-box, .status-pill, .badge-error, .btn-download, .oauth-btn 스타일 통합
  * - 🌐 [프록시 프로토콜 정규화] x-forwarded-proto 다중 값 보정으로 서버/리디렉션 URL 깨짐 방지
  * - 👥 [4단 탭 네비게이션] STORAGE_MODE=true 시 [📊 관제 대시보드] | [👥 사용자 관리] | [📁 공유 서재 관리] | [⚙️ 시스템 설정] 4단 탭 완비
- * - 📂 [ESM 컴포넌트 파사드] 공유 서재·사용자 도서 모달 분리 완료로 순수 뷰 셸 아키텍처 완성
+ * - 📂 [ESM 컴포넌트 파사드] core/htmlUtils.js escapeHtml 연동 및 순수 뷰 셸 아키텍처 완성
  * - ⚡ [폴더 선택기 100% 매칭] openFolderPicker 직통 바인딩 및 openFolderModal 호환 별칭 탑재
  */
 
@@ -13,6 +13,7 @@ import { hasRefreshToken } from '../tokenStore.js';
 import { readEnvFile } from './envManager.js';
 import { storageService } from './storageService.js';
 import { auditLogger } from './auditLogger.js';
+import { escapeHtml } from './core/htmlUtils.js';
 
 // 🌟 분리된 전담 뷰 컴포넌트 import (순수 컴포넌트 파사드 구조)
 import { renderAuthGateHtml, renderLoginPageHtml } from './views/adminAuthViews.js';
@@ -24,23 +25,13 @@ import { renderFolderModalAndScript } from './views/adminFolderModal.js';
 
 export { renderAuthGateHtml, renderLoginPageHtml };
 
-function escapeHtml(str = '') {
-  if (!str || typeof str !== 'string') return '';
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 /**
  * 🎨 웹 설정 대시보드 본문 HTML 렌더러
- * @param {import('http').IncomingMessage} req 
- * @param {string|null} [successMessage=null] 
- * @param {string|null} [errorMessage=null] 
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {string|null} [successMessage=null] - 성공 배너 메시지
+ * @param {string|null} [errorMessage=null] - 오류 배너 메시지
  * @param {Object|null} [newIssuedKeyInfo=null] - 신규 발급 또는 재발급된 API 키 정보
- * @returns {string}
+ * @returns {string} 관리자 대시보드 전체 HTML 문자열
  */
 export function renderAdminSettingsHtml(req, successMessage = null, errorMessage = null, newIssuedKeyInfo = null) {
   const env = readEnvFile();

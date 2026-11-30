@@ -4,17 +4,18 @@
  * - 🛑 [크래시 리포트 수신] ENABLE_CRASH_REPORTS=false 시 403 차단, 사용자 crash-reports/ 샌드박스 저장 및 용량 통제
  * - 📱 [등록 기기 관리] GET /api/storage/devices 및 DELETE /api/storage/devices/:id 슬롯 반환
  * - ⚙️ [설정 파일 I/O] GET/POST /api/storage/settings/:fileName 동기화 처리 및 용량 통제 (묘비 동기화 데드락 예외 포함)
+ * - 🏛️ [파사드 경계 준수] 모든 스토리지 엔진 호출은 src/storageService.js 단일 창구를 경유
  */
 
 import path from 'path';
-import { storageService } from '../../storageService.js';
-import { auditLogger } from '../../auditLogger.js';
-import { apiKeyManager } from '../../apiKeyManager.js';
 import {
+  storageService,
   resolveStorageContext,
   sanitizeFileName,
   withUserStorageLock
-} from '../../services/storage/storageContext.js';
+} from '../../storageService.js';
+import { auditLogger } from '../../auditLogger.js';
+import { apiKeyManager } from '../../apiKeyManager.js';
 import {
   sendJsonResponse,
   readRequestBodyBuffer
@@ -22,11 +23,11 @@ import {
 
 /**
  * 크래시 리포트, 기기 관리 및 설정 파일 관련 HTTP 요청을 처리합니다.
- * @param {import('http').IncomingMessage} req
- * @param {import('http').ServerResponse} res
- * @param {string} pathname
- * @param {string} clientIp
- * @param {string} userAgent
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {import('http').ServerResponse} res - HTTP 응답 객체
+ * @param {string} pathname - 정규화된 요청 경로
+ * @param {string} clientIp - 클라이언트 IP 주소
+ * @param {string} userAgent - 요청 User-Agent 헤더
  * @param {Object} context - storageAuthGuard에서 검증된 인증 컨텍스트
  * @returns {Promise<boolean>} 라우트 처리 여부
  */

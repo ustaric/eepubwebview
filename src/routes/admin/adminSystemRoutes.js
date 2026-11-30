@@ -1,36 +1,180 @@
 /**
  * @file src/routes/admin/adminSystemRoutes.js
- * @description 관리자 콘솔 파일 탐색기, 폴더 권한 검증, 감사 로그, 크래시 리포트 및 .env 환경설정 저장 라우터
- * - 📁 [디렉터리 브라우징 & 권한 실측] GET /admin/fs-tree, POST /admin/test-folder
- * - 📥 [감사 로그 & 크래시 리포트] ?preview=1 미리보기, 다운로드, 삭제/비우기 지원
- * - 🛡️ [환경변수 무손실 저장] POST /admin/save 시 Discord 설정 및 STORAGE_API_KEY 보존, 마스킹 문자열 덮어쓰기 차단
+ * @description 관리자 콘솔 파일 탐색기, 폴더 권한 검증, 감사 로그, 크래시 리포트, 실시간 자원·웹훅 API 및 .env 환경설정 저장 라우터
+ * - 📊 [실시간 관제 & Discord API 통합] /api/admin/system-stats 및 /api/admin/discord-webhook 일원화 처리
+ * - 📁 [디렉터리 브라우징 & 권한 실측] GET /admin/fs-tree, POST /admin/test-folder (readRequestBodyBuffer 64KB 제한)
+ * - 📥 [감사 로그 & 크래시 리포트] ?preview=1 미리보기, 다운로드, 삭제/비우기 지원 (resolveDataPath('logs') 사용)
+ * - 🛡️ [환경변수 무손실 저장] POST /admin/save (1MB 제한) 시 Discord 설정 및 STORAGE_API_KEY·ENABLE_CRASH_REPORTS 보존, 413 Connection: close 안전 응답
  */
 
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
-import { readEnvFile, writeEnvFile, ensureStorageDirectories, isMaskedSecretValue } from '../../envManager.js';
+import {
+  readEnvFile,
+  writeEnvFile,
+  ensureStorageDirectories,
+  isMaskedSecretValue,
+  maskSecretValue
+} from '../../envManager.js';
 import { storageService } from '../../storageService.js';
 import { auditLogger } from '../../auditLogger.js';
+import { systemMonitor } from '../../systemMonitor.js';
 import { validateSafePath } from '../../securityGuard.js';
 import { renderAdminSettingsHtml } from '../../adminViews.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const ROOT_DIR = path.resolve(__dirname, '../../..');
-const LOGS_DIR = path.resolve(ROOT_DIR, 'data/logs');
+import { resolveDataPath } from '../../core/fsUtils.js';
+import { sendJsonResponse, readRequestBodyBuffer } from '../../httpUtils.js';
 
 /**
- * 관리자 콘솔의 파일 탐색, 감사 로그, 크래시 리포트 및 시스템 설정 저장 요청을 처리합니다.
- * @param {import('http').IncomingMessage} req
- * @param {import('http').ServerResponse} res
- * @param {string} pathname
- * @param {string} clientIp
- * @param {string} userAgent
- * @param {{ isAdminAuthenticated?: boolean }} [options={}]
+ * 바디 한도 초과(413) 여부를 판별합니다.
+ * @param {any} err - 발생한 예외
+ * @returns {boolean} 413 여부
+ */
+function isPayloadTooLargeError(err) {
+  return Boolean(err?.statusCode === 413 || err?.code === 'PAYLOAD_TOO_LARGE' || String(err?.message || '').includes('한도'));
+}
+
+/**
+ * 관리자 콘솔의 파일 탐색, 감사 로그, 크래시 리포트, 자원/웹훅 API 및 시스템 설정 저장 요청을 처리합니다.
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {import('http').ServerResponse} res - HTTP 응답 객체
+ * @param {string} pathname - 정규화된 요청 경로
+ * @param {string} clientIp - 클라이언트 IP 주소
+ * @param {string} userAgent - 요청 User-Agent 헤더
+ * @param {{ isAdminAuthenticated?: boolean }} [options={}] - 인증 상태 컨텍스트
  * @returns {Promise<boolean>} 라우트 처리 여부
  */
 export async function handleAdminSystemRoute(req, res, pathname, clientIp, userAgent, { isAdminAuthenticated = false } = {}) {
+  // 1. 실시간 시스템 자원 사용량 (가로 게이지 바용 - 관리자 세션 필수)
+  if (req.method === 'GET' && pathname === '/api/admin/system-stats') {
+    if (!isAdminAuthenticated) {
+      auditLogger.recordAccessLog({
+        ip: clientIp,
+        userAgent,
+        action: '🔒 관리자 세션 만료/미인증 조회',
+        target: pathname,
+        status: 401,
+        alertMinCount: 2,
+        alertWindowMs: 60000
+      });
+      sendJsonResponse(req, res, 401, { error: 'UNAUTHORIZED: 관리자 로그인이 필요합니다.' });
+      return true;
+    }
+
+    const stats = systemMonitor.getSystemStats();
+    sendJsonResponse(req, res, 200, { ok: true, stats });
+    return true;
+  }
+
+  // 2. Discord 웹훅 URL 및 세부 알림 필터 조회, 저장 및 테스트 발송 (관리자 세션 필수)
+  if (pathname === '/api/admin/discord-webhook') {
+    if (!isAdminAuthenticated) {
+      auditLogger.recordAccessLog({ ip: clientIp, userAgent, action: '🚫 미인증 웹훅 설정 접근 차단', target: pathname, status: 401 });
+      sendJsonResponse(req, res, 401, { error: 'UNAUTHORIZED: 관리자 로그인이 필요합니다.' });
+      return true;
+    }
+
+    if (req.method === 'GET') {
+      const env = readEnvFile();
+      const rawWebhookUrl = env.DISCORD_WEBHOOK_URL || '';
+      sendJsonResponse(req, res, 200, {
+        ok: true,
+        webhookUrl: maskSecretValue(rawWebhookUrl),
+        hasWebhook: Boolean(rawWebhookUrl),
+        alertTypes: env.DISCORD_ALERT_TYPES || '500,RESOURCE',
+        dailyDigest: env.DISCORD_DAILY_DIGEST === 'true'
+      });
+      return true;
+    }
+
+    if (req.method === 'POST') {
+      try {
+        const buffer = await readRequestBodyBuffer(req, 1024 * 64);
+        const payload = JSON.parse(buffer.toString('utf-8') || '{}');
+        const { webhookUrl, action, alertTypes, dailyDigest } = payload;
+
+        if (action === 'test') {
+          const env = readEnvFile();
+          const rawInputUrl = typeof webhookUrl === 'string' ? webhookUrl.trim() : '';
+          const targetWebhookUrl = isMaskedSecretValue(rawInputUrl)
+            ? (env.DISCORD_WEBHOOK_URL || '').trim()
+            : rawInputUrl;
+
+          const targetAlertTypes = alertTypes !== undefined ? alertTypes : (env.DISCORD_ALERT_TYPES || '500,RESOURCE');
+          const targetDailyDigest = dailyDigest !== undefined ? dailyDigest : (env.DISCORD_DAILY_DIGEST === 'true');
+
+          const testResult = await systemMonitor.testDiscordWebhook(targetWebhookUrl, {
+            alertTypes: targetAlertTypes,
+            dailyDigest: targetDailyDigest
+          });
+          sendJsonResponse(req, res, testResult.ok ? 200 : 400, testResult);
+          return true;
+        }
+
+        if (action === 'save') {
+          const env = readEnvFile();
+          const rawInputUrl = typeof webhookUrl === 'string' ? webhookUrl.trim() : '';
+          let cleanUrl = rawInputUrl;
+
+          if (isMaskedSecretValue(rawInputUrl)) {
+            cleanUrl = (env.DISCORD_WEBHOOK_URL || '').trim();
+          } else if (rawInputUrl !== '' && !rawInputUrl.startsWith('https://discord.com/api/webhooks/')) {
+            sendJsonResponse(req, res, 400, {
+              ok: false,
+              error: '올바른 Discord 웹훅 URL 형식이 아닙니다. (https://discord.com/api/webhooks/...)'
+            });
+            return true;
+          }
+
+          let cleanAlertTypes = 'NONE';
+          if (Array.isArray(alertTypes)) {
+            const filtered = alertTypes.map((s) => String(s).trim()).filter(Boolean);
+            cleanAlertTypes = filtered.length > 0 ? filtered.join(',') : 'NONE';
+          } else if (typeof alertTypes === 'string') {
+            const trimmedTypes = alertTypes.trim();
+            cleanAlertTypes = trimmedTypes ? trimmedTypes : 'NONE';
+          } else {
+            cleanAlertTypes = env.DISCORD_ALERT_TYPES || '500,RESOURCE';
+          }
+
+          const isDailyDigest = dailyDigest === true || dailyDigest === 'true';
+
+          writeEnvFile({
+            DISCORD_WEBHOOK_URL: cleanUrl,
+            DISCORD_ALERT_TYPES: cleanAlertTypes,
+            DISCORD_DAILY_DIGEST: isDailyDigest ? 'true' : 'false'
+          });
+
+          auditLogger.recordAccessLog({
+            ip: clientIp,
+            userAgent,
+            action: '⚙️ 디스코드 관제 설정 저장',
+            target: cleanUrl ? `알림 필터(${cleanAlertTypes}), 정기보고(${isDailyDigest})` : '웹훅 제거',
+            status: 200,
+            user: 'Root Admin'
+          });
+
+          sendJsonResponse(req, res, 200, {
+            ok: true,
+            message: cleanUrl ? 'Discord 관제 알림 설정이 저장되었습니다.' : 'Discord 웹훅이 제거되었습니다.',
+            webhookUrl: maskSecretValue(cleanUrl),
+            hasWebhook: Boolean(cleanUrl),
+            alertTypes: cleanAlertTypes,
+            dailyDigest: isDailyDigest
+          });
+          return true;
+        }
+
+        sendJsonResponse(req, res, 400, { error: '잘못된 액션 요청입니다.' });
+        return true;
+      } catch (err) {
+        const isTooLarge = isPayloadTooLargeError(err);
+        if (isTooLarge) res.setHeader('Connection', 'close');
+        sendJsonResponse(req, res, isTooLarge ? 413 : 500, { error: err.message });
+        return true;
+      }
+    }
+  }
+
   // 5. 간이 탐색기 디렉터리 트리 조회 API (GET /admin/fs-tree)
   if (req.method === 'GET' && pathname === '/admin/fs-tree') {
     if (!isAdminAuthenticated) {
@@ -56,21 +200,24 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
       return true;
     }
 
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', () => {
-      try {
-        const payload = JSON.parse(body || '{}');
-        const folderPath = payload.folderPath || '';
-        const testResult = storageService.testDirectoryPermissions(folderPath);
+    try {
+      const buffer = await readRequestBodyBuffer(req, 1024 * 64);
+      const payload = JSON.parse(buffer.toString('utf-8') || '{}');
+      const folderPath = payload.folderPath || '';
+      const testResult = storageService.testDirectoryPermissions(folderPath);
 
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(testResult));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(testResult));
+    } catch (err) {
+      const isTooLarge = isPayloadTooLargeError(err);
+      if (!res.headersSent && !res.writableEnded) {
+        const headers = isTooLarge
+          ? { 'Content-Type': 'application/json; charset=utf-8', Connection: 'close' }
+          : { 'Content-Type': 'application/json; charset=utf-8' };
+        res.writeHead(isTooLarge ? 413 : 400, headers);
         res.end(JSON.stringify({ error: err.message }));
       }
-    });
+    }
     return true;
   }
 
@@ -98,7 +245,8 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
       return true;
     }
 
-    const pathCheck = validateSafePath(LOGS_DIR, relFile);
+    const logsDir = resolveDataPath('logs');
+    const pathCheck = validateSafePath(logsDir, relFile);
     if (!pathCheck.safe) {
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: 'FORBIDDEN' }));
@@ -141,7 +289,8 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
     const relFile = reqUrl.searchParams.get('file');
 
     if (relFile) {
-      const pathCheck = validateSafePath(LOGS_DIR, relFile);
+      const logsDir = resolveDataPath('logs');
+      const pathCheck = validateSafePath(logsDir, relFile);
       if (pathCheck.safe) {
         auditLogger.deleteLogFile(relFile);
         auditLogger.recordAccessLog({ ip: clientIp, userAgent, action: '🗑️ 감사 로그 삭제', target: relFile, status: 200, user: 'Root Admin' });
@@ -237,105 +386,112 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
       return true;
     }
 
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', () => {
-      try {
-        const params = new URLSearchParams(body);
-        const updates = {};
+    try {
+      const buffer = await readRequestBodyBuffer(req, 1024 * 1024);
+      const body = buffer.toString('utf-8');
+      const params = new URLSearchParams(body);
+      const updates = {};
 
-        // 🌟 [무손실 보존] 기존 env에 저장되어 있던 Discord 관제 3대 설정 및 STORAGE_API_KEY 보존
-        const currentEnv = readEnvFile();
-        if (currentEnv.DISCORD_WEBHOOK_URL) {
-          updates.DISCORD_WEBHOOK_URL = currentEnv.DISCORD_WEBHOOK_URL;
+      // 🌟 [무손실 보존] 기존 env에 저장되어 있던 Discord 관제 3대 설정, STORAGE_API_KEY 및 ENABLE_CRASH_REPORTS 보존
+      const currentEnv = readEnvFile();
+      if (currentEnv.DISCORD_WEBHOOK_URL) {
+        updates.DISCORD_WEBHOOK_URL = currentEnv.DISCORD_WEBHOOK_URL;
+      }
+      if (currentEnv.DISCORD_ALERT_TYPES !== undefined) {
+        updates.DISCORD_ALERT_TYPES = currentEnv.DISCORD_ALERT_TYPES;
+      }
+      if (currentEnv.DISCORD_DAILY_DIGEST !== undefined) {
+        updates.DISCORD_DAILY_DIGEST = currentEnv.DISCORD_DAILY_DIGEST;
+      }
+      if (currentEnv.STORAGE_API_KEY) {
+        updates.STORAGE_API_KEY = currentEnv.STORAGE_API_KEY;
+      }
+      if (currentEnv.ENABLE_CRASH_REPORTS !== undefined) {
+        updates.ENABLE_CRASH_REPORTS = currentEnv.ENABLE_CRASH_REPORTS;
+      }
+
+      const port = params.get('PORT')?.trim();
+      if (port) updates.PORT = port;
+
+      const host = params.get('HOST')?.trim();
+      if (host) updates.HOST = host;
+
+      const tokenFile = params.get('TOKEN_FILE')?.trim();
+      if (tokenFile) updates.TOKEN_FILE = tokenFile;
+
+      const readerUrl = params.get('READER_URL')?.trim();
+      if (readerUrl) updates.READER_URL = readerUrl;
+
+      const isStorageMode = params.get('STORAGE_MODE') === 'true';
+      updates.STORAGE_MODE = isStorageMode ? 'true' : 'false';
+
+      const sharedBooksDir = params.get('SHARED_BOOKS_DIR')?.trim() || '';
+      updates.SHARED_BOOKS_DIR = sharedBooksDir;
+
+      const isEnableRootApiKey = params.get('ENABLE_ROOT_API_KEY') === 'true';
+      updates.ENABLE_ROOT_API_KEY = isEnableRootApiKey ? 'true' : 'false';
+
+      const isEnforceApiKey = params.get('ENFORCE_STORAGE_API_KEY') === 'true';
+      updates.ENFORCE_STORAGE_API_KEY = isEnforceApiKey ? 'true' : 'false';
+
+      const clientId = params.get('GOOGLE_CLIENT_ID')?.trim();
+      if (clientId) updates.GOOGLE_CLIENT_ID = clientId;
+
+      const clientSecret = params.get('GOOGLE_CLIENT_SECRET')?.trim();
+      if (clientSecret) {
+        if (isMaskedSecretValue(clientSecret)) {
+          console.warn('🛡️ [AdminSave] 마스킹 문자열로 GOOGLE_CLIENT_SECRET 덮어쓰기 차단');
+        } else {
+          updates.GOOGLE_CLIENT_SECRET = clientSecret;
         }
-        if (currentEnv.DISCORD_ALERT_TYPES !== undefined) {
-          updates.DISCORD_ALERT_TYPES = currentEnv.DISCORD_ALERT_TYPES;
+      }
+
+      const redirectUri = params.get('GOOGLE_REDIRECT_URI')?.trim();
+      if (redirectUri) updates.GOOGLE_REDIRECT_URI = redirectUri;
+
+      const encKey = params.get('TOKEN_ENCRYPTION_KEY')?.trim();
+      if (encKey) {
+        if (isMaskedSecretValue(encKey)) {
+          console.warn('🛡️ [AdminSave] 마스킹 문자열로 TOKEN_ENCRYPTION_KEY 덮어쓰기 차단');
+        } else {
+          updates.TOKEN_ENCRYPTION_KEY = encKey;
         }
-        if (currentEnv.DISCORD_DAILY_DIGEST !== undefined) {
-          updates.DISCORD_DAILY_DIGEST = currentEnv.DISCORD_DAILY_DIGEST;
+      }
+
+      const origin = params.get('ALLOWED_ORIGIN')?.trim();
+      if (origin) updates.ALLOWED_ORIGIN = origin;
+
+      const newAdminPassword = params.get('NEW_ADMIN_PASSWORD')?.trim();
+      if (newAdminPassword) {
+        if (isMaskedSecretValue(newAdminPassword)) {
+          console.warn('🛡️ [AdminSave] 마스킹 문자열로 ADMIN_PASSWORD 덮어쓰기 차단');
+        } else {
+          updates.ADMIN_PASSWORD = newAdminPassword;
         }
-        if (currentEnv.STORAGE_API_KEY) {
-          updates.STORAGE_API_KEY = currentEnv.STORAGE_API_KEY;
-        }
+      }
 
-        const port = params.get('PORT')?.trim();
-        if (port) updates.PORT = port;
+      writeEnvFile(updates);
 
-        const host = params.get('HOST')?.trim();
-        if (host) updates.HOST = host;
+      if (isStorageMode) {
+        ensureStorageDirectories();
+      }
 
-        const tokenFile = params.get('TOKEN_FILE')?.trim();
-        if (tokenFile) updates.TOKEN_FILE = tokenFile;
+      auditLogger.recordAccessLog({ ip: clientIp, userAgent, action: '시스템 설정 저장', target: '.env 전체 갱신', status: 200, user: 'Root Admin' });
 
-        const readerUrl = params.get('READER_URL')?.trim();
-        if (readerUrl) updates.READER_URL = readerUrl;
-
-        const isStorageMode = params.get('STORAGE_MODE') === 'true';
-        updates.STORAGE_MODE = isStorageMode ? 'true' : 'false';
-
-        const sharedBooksDir = params.get('SHARED_BOOKS_DIR')?.trim() || '';
-        updates.SHARED_BOOKS_DIR = sharedBooksDir;
-
-        const isEnableRootApiKey = params.get('ENABLE_ROOT_API_KEY') === 'true';
-        updates.ENABLE_ROOT_API_KEY = isEnableRootApiKey ? 'true' : 'false';
-
-        const isEnforceApiKey = params.get('ENFORCE_STORAGE_API_KEY') === 'true';
-        updates.ENFORCE_STORAGE_API_KEY = isEnforceApiKey ? 'true' : 'false';
-
-        const clientId = params.get('GOOGLE_CLIENT_ID')?.trim();
-        if (clientId) updates.GOOGLE_CLIENT_ID = clientId;
-
-        const clientSecret = params.get('GOOGLE_CLIENT_SECRET')?.trim();
-        if (clientSecret) {
-          if (isMaskedSecretValue(clientSecret)) {
-            console.warn('🛡️ [AdminSave] 마스킹 문자열로 GOOGLE_CLIENT_SECRET 덮어쓰기 차단');
-          } else {
-            updates.GOOGLE_CLIENT_SECRET = clientSecret;
-          }
-        }
-
-        const redirectUri = params.get('GOOGLE_REDIRECT_URI')?.trim();
-        if (redirectUri) updates.GOOGLE_REDIRECT_URI = redirectUri;
-
-        const encKey = params.get('TOKEN_ENCRYPTION_KEY')?.trim();
-        if (encKey) {
-          if (isMaskedSecretValue(encKey)) {
-            console.warn('🛡️ [AdminSave] 마스킹 문자열로 TOKEN_ENCRYPTION_KEY 덮어쓰기 차단');
-          } else {
-            updates.TOKEN_ENCRYPTION_KEY = encKey;
-          }
-        }
-
-        const origin = params.get('ALLOWED_ORIGIN')?.trim();
-        if (origin) updates.ALLOWED_ORIGIN = origin;
-
-        const newAdminPassword = params.get('NEW_ADMIN_PASSWORD')?.trim();
-        if (newAdminPassword) {
-          if (isMaskedSecretValue(newAdminPassword)) {
-            console.warn('🛡️ [AdminSave] 마스킹 문자열로 ADMIN_PASSWORD 덮어쓰기 차단');
-          } else {
-            updates.ADMIN_PASSWORD = newAdminPassword;
-          }
-        }
-
-        writeEnvFile(updates);
-
-        if (isStorageMode) {
-          ensureStorageDirectories();
-        }
-
-        auditLogger.recordAccessLog({ ip: clientIp, userAgent, action: '시스템 설정 저장', target: '.env 전체 갱신', status: 200, user: 'Root Admin' });
-
-        const html = renderAdminSettingsHtml(req, '설정이 성공적으로 저장되었습니다!');
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(html);
-      } catch (err) {
+      const html = renderAdminSettingsHtml(req, '설정이 성공적으로 저장되었습니다!');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+    } catch (err) {
+      const isTooLarge = isPayloadTooLargeError(err);
+      if (!res.headersSent && !res.writableEnded) {
         const html = renderAdminSettingsHtml(req, null, '설정 저장 오류: ' + err.message);
-        res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+        const headers = isTooLarge
+          ? { 'Content-Type': 'text/html; charset=utf-8', Connection: 'close' }
+          : { 'Content-Type': 'text/html; charset=utf-8' };
+        res.writeHead(isTooLarge ? 413 : 500, headers);
         res.end(html);
       }
-    });
+    }
     return true;
   }
 
