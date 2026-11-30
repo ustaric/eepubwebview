@@ -2,8 +2,8 @@
  * @file src/observability/selfTestRunner.js
  * @description 관리자 제어 센터용 격리 자식 프로세스 기반 서버 자가진단(Milestone 계약 테스트) 실행기 및 TAP 파서
  * - 🛡️ [실운영 완전 격리] child_process.spawn으로 별도 node --test --test-reporter=tap 프로세스를 구동해 운영 DATA_DIR/메모리 무침범
+ * - 🔐 [시크릿·환경변수 격리] 부모 서버의 .env 시크릿/설정 환경변수 및 NODE_TEST_CONTEXT를 자식 환경에서 제거해 오염·누출 차단
  * - 🔒 [화이트리스트 & 재귀 차단] 허용된 스위트 키만 실행, shell: false 고정, SELF_TEST_CHILD=1 가드로 재귀 Fork Bomb 차단
- * - 🧹 [테스트 컨텍스트 격리] 부모 NODE_TEST_CONTEXT 제거로 node --test 내부 호출 시에도 자식 테스트 스위트 정상 실행 보장
  * - 🚦 [단일 실행 락 & 타임아웃] 동시 중복 실행 시 409 반환, 45초 초과 시 강제 회수 및 512KB 출력 상한 적용
  * - 📊 [Node TAP 서브테스트 정밀 집계] 파일 단위 래퍼(# tests 1/# tests 4)에 가리지 않고 실제 서브테스트 pass/fail/skip 건수를 정확히 집계
  */
@@ -13,9 +13,58 @@ import fs from 'fs';
 import path from 'path';
 import { ROOT_DIR } from '../core/fsUtils.js';
 import { eventBus } from '../core/eventBus.js';
+import { readEnvFile } from '../envManager.js';
 
 const MAX_OUTPUT_BYTES = 512 * 1024;
 const DEFAULT_TIMEOUT_MS = 45 * 1000;
+
+const PROTECTED_RUNTIME_ENV_KEYS = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'SYSTEMROOT',
+  'COMSPEC',
+  'WINDIR',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'NODE_OPTIONS',
+  'TERM'
+]);
+
+const SERVER_ENV_KEYS_TO_STRIP = [
+  'NODE_TEST_CONTEXT',
+  'DATA_DIR',
+  'ENV_FILE_PATH',
+  'PORT',
+  'HOST',
+  'TOKEN_FILE',
+  'READER_URL',
+  'ALLOWED_ORIGIN',
+  'ADMIN_PASSWORD',
+  'TOKEN_ENCRYPTION_KEY',
+  'GOOGLE_CLIENT_ID',
+  'GOOGLE_CLIENT_SECRET',
+  'GOOGLE_REDIRECT_URI',
+  'STORAGE_MODE',
+  'STORAGE_API_KEY',
+  'ENABLE_ROOT_API_KEY',
+  'ENFORCE_STORAGE_API_KEY',
+  'ENABLE_CRASH_REPORTS',
+  'SHARED_BOOKS_DIR',
+  'DISCORD_WEBHOOK_URL',
+  'DISCORD_ALERT_TYPES',
+  'DISCORD_DAILY_DIGEST',
+  'SERVER_ID'
+];
 
 const SUITE_DEFINITIONS = {
   all: {
@@ -52,6 +101,36 @@ const SUITE_DEFINITIONS = {
 
 let activeRunPromise = null;
 let lastRunResult = null;
+
+/**
+ * 테스트 자식 프로세스용 격리 환경변수 맵을 생성합니다.
+ * - OS/Node 필수 런타임 변수는 보존하고, 실운영 서버의 .env 시크릿·설정 변수와 NODE_TEST_CONTEXT를 제거합니다.
+ * @returns {NodeJS.ProcessEnv} 격리된 자식 프로세스 환경변수 객체
+ */
+function buildIsolatedChildEnv() {
+  const childEnv = { ...process.env };
+
+  for (const key of SERVER_ENV_KEYS_TO_STRIP) {
+    delete childEnv[key];
+  }
+
+  try {
+    const envMap = readEnvFile();
+    if (envMap && typeof envMap === 'object') {
+      for (const key of Object.keys(envMap)) {
+        if (!PROTECTED_RUNTIME_ENV_KEYS.has(key)) {
+          delete childEnv[key];
+        }
+      }
+    }
+  } catch (_) {
+    // .env 조회 실패 시에도 정적 서버 키 제거 상태로 안전하게 진행
+  }
+
+  childEnv.SELF_TEST_CHILD = '1';
+  childEnv.NO_COLOR = '1';
+  return childEnv;
+}
 
 /**
  * Node.js `--test-reporter=tap` 출력 텍스트를 구조화된 테스트 결과 배열 및 요약으로 파싱합니다.
@@ -258,13 +337,7 @@ export async function runSelfTest({ suite = 'all', timeoutMs = DEFAULT_TIMEOUT_M
   const startedAt = new Date().toISOString();
   const startNs = process.hrtime.bigint();
   const safeTimeout = Math.max(3000, Math.min(120000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
-
-  const childEnv = {
-    ...process.env,
-    SELF_TEST_CHILD: '1',
-    NO_COLOR: '1'
-  };
-  delete childEnv.NODE_TEST_CONTEXT;
+  const childEnv = buildIsolatedChildEnv();
 
   const runTask = new Promise((resolve) => {
     const child = spawn(
