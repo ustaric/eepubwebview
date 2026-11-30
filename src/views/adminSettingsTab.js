@@ -6,8 +6,7 @@
  * - 🛡️ [스토리지 API 보안 설정 & 루트 키 스위치] 마스터 키 hidden 원문 노출 제거, 엄격 검증 토글 및 ENABLE_ROOT_API_KEY On/Off 스위치 제공
  * - 📋 [주요 접속 정보 복사] GitHub 저장소, 서버 주소, OAuth 리디렉션 URI 원클릭 복사 카드
  * - 🔑 [Google OAuth 연동] 토큰 보유 상태 표출 및 로그인 링크
- * - 📁 [스토리지 모드 토글] 개인 서버 자체 저장소 모드 On/Off 스위치
- * - 📚 [공유 라이브러리 지정] 공유 도서 폴더 경로 입력 및 실측 권한 배지
+ * - 📁 [스토리지 모드 토글 & 공유 서재 안내] 공유 폴더 지정 UI는 [📁 공유 서재 관리] 탭으로 일원화
  * - 🛠️ [시스템 상세 설정 폼] PORT, HOST, CORS, 구글 인증키, 관리자 비밀번호 변경 등 환경변수 폼 (core/htmlUtils.js escapeHtml 적용)
  */
 
@@ -25,7 +24,6 @@ const GITHUB_REPO_URL = 'https://github.com/ustaric/refresh-server';
  * @param {string} [params.currentServerUrl=''] - 현재 서버 URL
  * @param {string} [params.redirectUri=''] - Google OAuth Redirect URI
  * @param {boolean} [params.hasToken=false] - Refresh Token 보유 여부
- * @param {string} [params.sharedDirBadge=''] - 공유 디렉터리 상태 배지 HTML
  * @returns {string} 시스템 설정 탭 HTML 문자열
  */
 export function renderSettingsTab({
@@ -33,11 +31,9 @@ export function renderSettingsTab({
   config = {},
   currentServerUrl = '',
   redirectUri = '',
-  hasToken = false,
-  sharedDirBadge = ''
+  hasToken = false
 }) {
   const isStorageMode = env.STORAGE_MODE === 'true';
-  const sharedBooksDir = env.SHARED_BOOKS_DIR || '';
   const hasRootApiKey = Boolean(env.STORAGE_API_KEY?.trim());
   const isEnableRootApiKey = env.ENABLE_ROOT_API_KEY === 'true';
   const isEnforceApiKey = env.ENFORCE_STORAGE_API_KEY === 'true';
@@ -195,6 +191,14 @@ export function renderSettingsTab({
             <span class="slider"></span>
           </label>
         </div>
+
+        <div style="margin-top: 10px; padding: 10px 12px; background: #0f172a; border: 1px dashed var(--border); border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--text-muted);">
+          ${isStorageMode
+            ? `<span>📚 공유 도서 폴더 지정 및 기기별 권한은 <strong>[📁 공유 서재 관리]</strong> 탭에서 통합 관리합니다.</span>
+               <button type="button" class="btn-copy" style="margin-left: 0; background: #0d9488;" onclick="switchAdminTab('shared-folders')">공유 서재로 이동</button>`
+            : `<span>📚 공유 도서 라이브러리 폴더 지정은 저장소 모드를 켜고 저장하면 <strong>[📁 공유 서재 관리]</strong> 탭에서 관리할 수 있습니다.</span>`
+          }
+        </div>
       </div>
 
       <!-- 5. 🛡️ 서버 API 보안 방어선 -->
@@ -241,27 +245,7 @@ export function renderSettingsTab({
         </div>
       </div>
 
-      <!-- 6. 공유 도서 라이브러리 폴더 지정 (간이 탐색기 연동) -->
-      <div class="card">
-        <div class="section-title">
-          <span>📚 공유 도서 라이브러리 폴더 (SHARED_BOOKS_DIR)</span>
-          ${sharedDirBadge}
-        </div>
-        <p style="font-size: 12.5px; color: var(--text-muted); margin: 0 0 12px 0;">
-          웹 뷰어 클라이언트가 바로 읽을 수 있는 서버 내의 실제 도서 폴더(.epub, .txt)를 지정합니다.<br>
-          [🔍 폴더 찾아보기]를 눌러 서버의 최상위 루트(/)부터 직접 탐색하여 선택할 수 있습니다.
-        </p>
-
-        <div class="form-group">
-          <label>공유 도서 폴더 절대 경로</label>
-          <div class="input-btn-group">
-            <input type="text" id="input-shared-books-dir" name="SHARED_BOOKS_DIR" value="${escapeHtml(sharedBooksDir)}" placeholder="/home/ubuntu/books 또는 /mnt/storage/books">
-            <button type="button" class="btn-browse" onclick="openFolderPicker()">🔍 폴더 찾아보기</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 7. 상세 환경변수 설정 -->
+      <!-- 6. 상세 환경변수 설정 -->
       <div class="card">
         <div class="section-title">
           <span>🛠️ 시스템 상세 설정 (.env 환경변수)</span>

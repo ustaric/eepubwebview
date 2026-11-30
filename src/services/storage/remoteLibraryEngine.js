@@ -3,7 +3,7 @@
  * @description 관리자 디렉터리 트리 탐색, 권한 실측, 외부 공유 서재 스캔 및 서버 내부 0초 도서 직통 복사(Import) 엔진
  * - 🔍 [디렉터리 트리 & 권한 실측] testDirectoryPermissions 및 getDirectoryTree로 관리자 탐색기 제어
  * - 🛡️ [O(1) 권한 판정 SSOT] checkRemoteLibraryAccessible로 도서 재귀 스캔 없이 기기별 공유 도서함 접근 가능 여부 판정
- * - 📁 [절대경로 일원화] shared_folders.json 위치를 process.cwd() 대신 resolveDataPath('shared_folders.json')로 고정
+ * - 📁 [최초 1회 마이그레이션 가드] shared_folders.json 파일이 아직 없을 때만 레거시 SHARED_BOOKS_DIR을 1회 이관 (삭제된 기본 폴더 재부활 방지)
  * - 📚 [공유 폴더 도서 재귀 스캔] getRemoteBooks로 외부 라이브러리 내 .epub/.txt 도서 실시간 수집
  * - ⚡ [서버 내부 0초 직통 복사 & 용량 통제] importRemoteBookToLibrary로 quotaBytes 실측 검증 후 books/ 안착 및 기존 기록 보존
  * - 🛡️ [확장자 & 심볼릭 링크 보안] isAllowedBookFile 및 resolveSafeRelativePath로 탈출 시도 실측 차단
@@ -47,15 +47,16 @@ export function saveSharedFoldersConfig(config) {
 }
 
 /**
- * 📂 다중 공유 폴더 설정 안전 조회 헬퍼 (하위 호환성 100% 보장)
+ * 📂 다중 공유 폴더 설정 안전 조회 헬퍼 (shared_folders.json 미존재 시 최초 1회 레거시 SHARED_BOOKS_DIR 이관)
  * @param {Object} [env={}] - 환경 변수 객체
  * @returns {{ enabled: boolean, folders: Array<{ id: string, name: string, path: string, enabled: boolean, allowedDevices: string[] }> }}
  */
 export function getSharedFoldersConfig(env = {}) {
   const configFile = getSharedFoldersConfigFilePath();
+  const hasConfigFile = fs.existsSync(configFile);
   let config = { enabled: true, folders: [] };
 
-  if (fs.existsSync(configFile)) {
+  if (hasConfigFile) {
     try {
       const raw = fs.readFileSync(configFile, 'utf-8');
       const parsed = JSON.parse(raw);
@@ -70,8 +71,9 @@ export function getSharedFoldersConfig(env = {}) {
     }
   }
 
+  // shared_folders.json 파일이 아직 존재하지 않는 초기 상태일 때만 레거시 SHARED_BOOKS_DIR을 1회 이관
   const legacyDir = env?.SHARED_BOOKS_DIR;
-  if (config.folders.length === 0 && legacyDir && fs.existsSync(legacyDir)) {
+  if (!hasConfigFile && config.folders.length === 0 && legacyDir && fs.existsSync(legacyDir)) {
     config.folders.push({
       id: 'default',
       name: '기본 공유 서재',

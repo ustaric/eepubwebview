@@ -4,7 +4,7 @@
  * - 🎨 [슬림 다크 스크롤바 & 공통 모달/상태배지 CSS 완비] .modal-box, .status-pill, .badge-error, .btn-download, .oauth-btn 스타일 통합
  * - 🌐 [프록시 프로토콜 정규화] x-forwarded-proto 다중 값 보정으로 서버/리디렉션 URL 깨짐 방지
  * - 👥 [4단 탭 네비게이션] STORAGE_MODE=true 시 [📊 관제 대시보드] | [👥 사용자 관리] | [📁 공유 서재 관리] | [⚙️ 시스템 설정] 4단 탭 완비
- * - 📂 [ESM 컴포넌트 파사드] core/htmlUtils.js escapeHtml 연동 및 순수 뷰 셸 아키텍처 완성
+ * - 📂 [ESM 컴포넌트 파사드] core/htmlUtils.js escapeHtml 연동 및 공유 서재 설정을 [공유 서재 관리] 탭으로 일원화
  * - ⚡ [폴더 선택기 100% 매칭] openFolderPicker 직통 바인딩 및 openFolderModal 호환 별칭 탑재
  */
 
@@ -36,7 +36,6 @@ export { renderAuthGateHtml, renderLoginPageHtml };
 export function renderAdminSettingsHtml(req, successMessage = null, errorMessage = null, newIssuedKeyInfo = null) {
   const env = readEnvFile();
   const hasToken = hasRefreshToken();
-  const sharedBooksDir = env.SHARED_BOOKS_DIR || '';
   const isStorageMode = env.STORAGE_MODE === 'true';
 
   const rawProto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim().toLowerCase();
@@ -49,16 +48,6 @@ export function renderAdminSettingsHtml(req, successMessage = null, errorMessage
   const metrics = auditLogger.getStorageMetrics();
   const recentLogs = auditLogger.getRecentLogs();
   const crashReports = storageService.getCrashReportsList();
-
-  let sharedDirBadge = '<span class="badge badge-warning">미설정</span>';
-  if (sharedBooksDir) {
-    const perm = storageService.testDirectoryPermissions(sharedBooksDir);
-    if (perm.readable) {
-      sharedDirBadge = '<span class="badge badge-success">읽기 가능 (정상)</span>';
-    } else {
-      sharedDirBadge = `<span class="badge badge-error">접근 불가 (${escapeHtml(perm.error || '권한 부족')})</span>`;
-    }
-  }
 
   let alertBanner = '';
   if (successMessage) {
@@ -75,8 +64,7 @@ export function renderAdminSettingsHtml(req, successMessage = null, errorMessage
     config,
     currentServerUrl,
     redirectUri,
-    hasToken,
-    sharedDirBadge
+    hasToken
   });
   const modalAndScriptContent = renderFolderModalAndScript();
 

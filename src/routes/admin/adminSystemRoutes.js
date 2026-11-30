@@ -4,7 +4,7 @@
  * - 📊 [실시간 관제 & Discord API 통합] /api/admin/system-stats 및 /api/admin/discord-webhook 일원화 처리
  * - 📁 [디렉터리 브라우징 & 권한 실측] GET /admin/fs-tree, POST /admin/test-folder (readRequestBodyBuffer 64KB 제한)
  * - 📥 [감사 로그 & 크래시 리포트] ?preview=1 미리보기, 다운로드, 삭제/비우기 지원 (resolveDataPath('logs') 사용)
- * - 🛡️ [환경변수 무손실 저장] POST /admin/save (1MB 제한) 시 Discord 설정 및 STORAGE_API_KEY·ENABLE_CRASH_REPORTS 보존, 413 Connection: close 안전 응답
+ * - 🛡️ [환경변수 무손실 저장] POST /admin/save (1MB 제한) 시 Discord 설정, STORAGE_API_KEY, ENABLE_CRASH_REPORTS 및 SHARED_BOOKS_DIR 보존
  */
 
 import fs from 'fs';
@@ -392,7 +392,7 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
       const params = new URLSearchParams(body);
       const updates = {};
 
-      // 🌟 [무손실 보존] 기존 env에 저장되어 있던 Discord 관제 3대 설정, STORAGE_API_KEY 및 ENABLE_CRASH_REPORTS 보존
+      // 🌟 [무손실 보존] 기존 env에 저장되어 있던 Discord 관제 3대 설정, STORAGE_API_KEY, ENABLE_CRASH_REPORTS 및 SHARED_BOOKS_DIR 보존
       const currentEnv = readEnvFile();
       if (currentEnv.DISCORD_WEBHOOK_URL) {
         updates.DISCORD_WEBHOOK_URL = currentEnv.DISCORD_WEBHOOK_URL;
@@ -408,6 +408,9 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
       }
       if (currentEnv.ENABLE_CRASH_REPORTS !== undefined) {
         updates.ENABLE_CRASH_REPORTS = currentEnv.ENABLE_CRASH_REPORTS;
+      }
+      if (currentEnv.SHARED_BOOKS_DIR !== undefined) {
+        updates.SHARED_BOOKS_DIR = currentEnv.SHARED_BOOKS_DIR;
       }
 
       const port = params.get('PORT')?.trim();
@@ -425,8 +428,10 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
       const isStorageMode = params.get('STORAGE_MODE') === 'true';
       updates.STORAGE_MODE = isStorageMode ? 'true' : 'false';
 
-      const sharedBooksDir = params.get('SHARED_BOOKS_DIR')?.trim() || '';
-      updates.SHARED_BOOKS_DIR = sharedBooksDir;
+      // UI에서는 [공유 서재 관리] 탭으로 통합되었으나 직접 폼 전송 시에는 하위 호환 수용
+      if (params.has('SHARED_BOOKS_DIR')) {
+        updates.SHARED_BOOKS_DIR = params.get('SHARED_BOOKS_DIR')?.trim() || '';
+      }
 
       const isEnableRootApiKey = params.get('ENABLE_ROOT_API_KEY') === 'true';
       updates.ENABLE_ROOT_API_KEY = isEnableRootApiKey ? 'true' : 'false';
