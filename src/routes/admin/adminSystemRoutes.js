@@ -1,7 +1,8 @@
 /**
  * @file src/routes/admin/adminSystemRoutes.js
- * @description 관리자 콘솔 파일 탐색기, 폴더 권한 검증, 감사 로그, 크래시 리포트, 실시간 자원·웹훅 API 및 .env 환경설정 저장 라우터
- * - 📊 [실시간 관제 & Discord API 통합] /api/admin/system-stats 및 /api/admin/discord-webhook 일원화 처리
+ * @description 관리자 콘솔 파일 탐색기, 폴더 권한 검증, 감사 로그, 크래시 리포트, 통합 관제 API·자가진단 러너 및 .env 환경설정 저장 라우터
+ * - 📊 [실시간 관제 & 통합 API] /api/admin/system-stats, /api/admin/metrics, /api/admin/events, /api/admin/discord-webhook 일원화
+ * - 🧪 [격리 자가진단 API] GET/POST /api/admin/self-test 자식 프로세스 기반 계약 테스트 실행 및 결과 조회
  * - 📁 [디렉터리 브라우징 & 권한 실측] GET /admin/fs-tree, POST /admin/test-folder (readRequestBodyBuffer 64KB 제한)
  * - 📥 [감사 로그 & 크래시 리포트] ?preview=1 미리보기, 다운로드, 삭제/비우기 지원 (resolveDataPath('logs') 사용)
  * - 🛡️ [환경변수 무손실 저장] POST /admin/save (1MB 제한) 시 Discord 설정, STORAGE_API_KEY, ENABLE_CRASH_REPORTS 및 SHARED_BOOKS_DIR 보존
@@ -22,6 +23,9 @@ import { systemMonitor } from '../../systemMonitor.js';
 import { validateSafePath } from '../../securityGuard.js';
 import { renderAdminSettingsHtml } from '../../adminViews.js';
 import { resolveDataPath } from '../../core/fsUtils.js';
+import { eventBus } from '../../core/eventBus.js';
+import { apiMetrics } from '../../observability/apiMetrics.js';
+import { selfTestRunner } from '../../observability/selfTestRunner.js';
 import { sendJsonResponse, readRequestBodyBuffer } from '../../httpUtils.js';
 
 /**
@@ -34,7 +38,7 @@ function isPayloadTooLargeError(err) {
 }
 
 /**
- * 관리자 콘솔의 파일 탐색, 감사 로그, 크래시 리포트, 자원/웹훅 API 및 시스템 설정 저장 요청을 처리합니다.
+ * 관리자 콘솔의 파일 탐색, 감사 로그, 크래시 리포트, 통합 관제/자가진단 API 및 시스템 설정 저장 요청을 처리합니다.
  * @param {import('http').IncomingMessage} req - HTTP 요청 객체
  * @param {import('http').ServerResponse} res - HTTP 응답 객체
  * @param {string} pathname - 정규화된 요청 경로
@@ -65,7 +69,109 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
     return true;
   }
 
-  // 2. Discord 웹훅 URL 및 세부 알림 필터 조회, 저장 및 테스트 발송 (관리자 세션 필수)
+  // 2. API 성능·인프라·저장소 통합 메트릭 조회 (GET /api/admin/metrics)
+  if (req.method === 'GET' && pathname === '/api/admin/metrics') {
+    if (!isAdminAuthenticated) {
+      auditLogger.recordAccessLog({ ip: clientIp, userAgent, action: '🚫 미인증 관제 메트릭 조회 차단', target: pathname, status: 401 });
+      sendJsonResponse(req, res, 401, { error: 'UNAUTHORIZED: 관리자 로그인이 필요합니다.' });
+      return true;
+    }
+
+    sendJsonResponse(req, res, 200, {
+      ok: true,
+      api: apiMetrics.getMetricsSnapshot(),
+      infra: systemMonitor.getSystemStats(),
+      storage: auditLogger.getStorageMetrics(),
+      timestamp: new Date().toISOString()
+    });
+    return true;
+  }
+
+  // 3. 최근 eventBus 관제 이벤트 타임라인 조회 (GET /api/admin/events)
+  if (req.method === 'GET' && pathname === '/api/admin/events') {
+    if (!isAdminAuthenticated) {
+      auditLogger.recordAccessLog({ ip: clientIp, userAgent, action: '🚫 미인증 이벤트 타임라인 조회 차단', target: pathname, status: 401 });
+      sendJsonResponse(req, res, 401, { error: 'UNAUTHORIZED: 관리자 로그인이 필요합니다.' });
+      return true;
+    }
+
+    const reqUrl = new URL(req.url, 'http://localhost');
+    const limit = Number(reqUrl.searchParams.get('limit') || 30);
+    const eventType = reqUrl.searchParams.get('eventType')?.trim() || '';
+    const severity = reqUrl.searchParams.get('severity')?.trim() || '';
+    const source = reqUrl.searchParams.get('source')?.trim() || '';
+    const correlationId = reqUrl.searchParams.get('correlationId')?.trim() || '';
+
+    const events = eventBus.getRecentEvents(limit, {
+      ...(eventType ? { eventType } : {}),
+      ...(severity ? { severity } : {}),
+      ...(source ? { source } : {}),
+      ...(correlationId ? { correlationId } : {})
+    });
+
+    sendJsonResponse(req, res, 200, {
+      ok: true,
+      total: events.length,
+      events
+    });
+    return true;
+  }
+
+  // 4. 격리 자식 프로세스 기반 서버 자가진단 테스트 러너 (GET/POST /api/admin/self-test)
+  if (pathname === '/api/admin/self-test') {
+    if (!isAdminAuthenticated) {
+      auditLogger.recordAccessLog({ ip: clientIp, userAgent, action: '🚫 미인증 자가진단 접근 차단', target: pathname, status: 401 });
+      sendJsonResponse(req, res, 401, { error: 'UNAUTHORIZED: 관리자 로그인이 필요합니다.' });
+      return true;
+    }
+
+    if (req.method === 'GET') {
+      sendJsonResponse(req, res, 200, {
+        ok: true,
+        running: selfTestRunner.isRunning(),
+        suites: selfTestRunner.getAvailableSuites(),
+        lastResult: selfTestRunner.getLastResult()
+      });
+      return true;
+    }
+
+    if (req.method === 'POST') {
+      try {
+        const buffer = await readRequestBodyBuffer(req, 1024 * 16);
+        const payload = JSON.parse(buffer.toString('utf-8') || '{}');
+        const suite = typeof payload.suite === 'string' && payload.suite.trim() ? payload.suite.trim() : 'all';
+
+        const result = await selfTestRunner.runSelfTest({ suite });
+        if (result.statusCode === 400 || result.statusCode === 409 || result.statusCode === 404) {
+          sendJsonResponse(req, res, result.statusCode, {
+            ok: false,
+            running: Boolean(result.running),
+            error: result.error
+          });
+          return true;
+        }
+
+        auditLogger.recordAccessLog({
+          ip: clientIp,
+          userAgent,
+          action: result.ok ? '🧪 서버 자가진단 통과' : '🧪 서버 자가진단 실패 감지',
+          target: `${suite} (${result.pass}/${result.total} PASS, ${result.durationMs}ms)`,
+          status: 200,
+          user: 'Root Admin'
+        });
+
+        sendJsonResponse(req, res, 200, result);
+        return true;
+      } catch (err) {
+        const isTooLarge = isPayloadTooLargeError(err);
+        if (isTooLarge) res.setHeader('Connection', 'close');
+        sendJsonResponse(req, res, isTooLarge ? 413 : 400, { ok: false, error: err.message });
+        return true;
+      }
+    }
+  }
+
+  // 5. Discord 웹훅 URL 및 세부 알림 필터 조회, 저장 및 테스트 발송 (관리자 세션 필수)
   if (pathname === '/api/admin/discord-webhook') {
     if (!isAdminAuthenticated) {
       auditLogger.recordAccessLog({ ip: clientIp, userAgent, action: '🚫 미인증 웹훅 설정 접근 차단', target: pathname, status: 401 });
@@ -175,7 +281,7 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
     }
   }
 
-  // 5. 간이 탐색기 디렉터리 트리 조회 API (GET /admin/fs-tree)
+  // 6. 간이 탐색기 디렉터리 트리 조회 API (GET /admin/fs-tree)
   if (req.method === 'GET' && pathname === '/admin/fs-tree') {
     if (!isAdminAuthenticated) {
       res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -192,7 +298,7 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
     return true;
   }
 
-  // 6. 폴더 권한 실측 검증 API (POST /admin/test-folder)
+  // 7. 폴더 권한 실측 검증 API (POST /admin/test-folder)
   if (req.method === 'POST' && pathname === '/admin/test-folder') {
     if (!isAdminAuthenticated) {
       res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -221,7 +327,7 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
     return true;
   }
 
-  // 7. 일자별 보안 감사 로그 바로 보기(?preview=1) 및 다운로드 (GET /admin/logs/download)
+  // 8. 일자별 보안 감사 로그 바로 보기(?preview=1) 및 다운로드 (GET /admin/logs/download)
   if (req.method === 'GET' && pathname === '/admin/logs/download') {
     const reqUrl = new URL(req.url, 'http://localhost');
     const isPreview = reqUrl.searchParams.get('preview') === '1';
@@ -277,7 +383,7 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
     return true;
   }
 
-  // 8. 일자별 보안 감사 로그 삭제 (GET /admin/logs/delete)
+  // 9. 일자별 보안 감사 로그 삭제 (GET /admin/logs/delete)
   if (req.method === 'GET' && pathname === '/admin/logs/delete') {
     if (!isAdminAuthenticated) {
       res.writeHead(302, { Location: '/admin' });
@@ -302,7 +408,7 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
     return true;
   }
 
-  // 9. 크래시 리포트 바로 보기(?preview=1) 및 다운로드
+  // 10. 크래시 리포트 바로 보기(?preview=1) 및 다운로드
   if (req.method === 'GET' && pathname.startsWith('/admin/crash-reports/download/')) {
     const reqUrl = new URL(req.url, 'http://localhost');
     const isPreview = reqUrl.searchParams.get('preview') === '1';
@@ -347,7 +453,7 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
     return true;
   }
 
-  // 10. 크래시 리포트 단일 삭제
+  // 11. 크래시 리포트 단일 삭제
   if (req.method === 'GET' && pathname.startsWith('/admin/crash-reports/delete/')) {
     if (!isAdminAuthenticated) {
       res.writeHead(302, { Location: '/admin' });
@@ -363,7 +469,7 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
     return true;
   }
 
-  // 11. 크래시 리포트 전체 비우기
+  // 12. 크래시 리포트 전체 비우기
   if (req.method === 'GET' && pathname === '/admin/crash-reports/clear') {
     if (!isAdminAuthenticated) {
       res.writeHead(302, { Location: '/admin' });
@@ -378,7 +484,7 @@ export async function handleAdminSystemRoute(req, res, pathname, clientIp, userA
     return true;
   }
 
-  // 12. 환경변수 전체 파싱 및 영구 저장 (POST /admin/save)
+  // 13. 환경변수 전체 파싱 및 영구 저장 (POST /admin/save)
   if (req.method === 'POST' && pathname === '/admin/save') {
     if (!isAdminAuthenticated) {
       res.writeHead(302, { Location: '/admin' });

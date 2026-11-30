@@ -50,7 +50,10 @@ const EXACT_ROUTES = new Set([
   '/admin/users/library/delete-asset',
   '/admin/users/tombstones/delete',
   '/api/admin/system-stats',
-  '/api/admin/discord-webhook'
+  '/api/admin/discord-webhook',
+  '/api/admin/metrics',
+  '/api/admin/events',
+  '/api/admin/self-test'
 ]);
 
 const PREFIX_PATTERNS = [

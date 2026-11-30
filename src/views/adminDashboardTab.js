@@ -8,11 +8,13 @@
  * - ↔️ [가로/세로 2D 스크롤 박스] max-height: 400px (10행 기준) + overflow: auto 로 오른쪽 끝 잘림 방지
  * - 📌 [스티키 헤더 탑재] 스크롤을 내려도 thead th가 상단에 고정되어 가독성 극대화
  * - 💾 [디스크 및 도서 메트릭] 활성/보관 도서 권수 및 실측 디스크 용량 현황 카드 (core/htmlUtils.js escapeHtml 적용)
+ * - 🧪 [통합 관제 & 자가진단 위젯] adminObservabilityWidgets.js 연결 (자가진단 러너 · API 성능 · 이벤트 타임라인)
  */
 
 import { auditLogger } from '../auditLogger.js';
 import { systemMonitor } from '../systemMonitor.js';
 import { escapeHtml } from '../core/htmlUtils.js';
+import { renderObservabilityWidgetsSection } from './adminObservabilityWidgets.js';
 
 /**
  * 📊 [탭 1] 관제 대시보드 HTML 템플릿 렌더러
@@ -390,6 +392,9 @@ export function renderDashboardTab(metrics = {}, recentLogs = [], crashReports =
       </p>
       ${crashReportsHtml}
     </div>
+
+    <!-- 6~8. 서버 자가진단 러너 · API 성능 · 관제 이벤트 타임라인 -->
+    ${renderObservabilityWidgetsSection()}
 
     <!-- 🔍 JSON 바로 보기 모달 -->
     <div class="modal-overlay" id="modal-json-preview">
