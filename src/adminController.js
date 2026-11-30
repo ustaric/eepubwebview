@@ -1,7 +1,7 @@
 /**
  * @file src/adminController.js
  * @description 관리자 웹 제어 센터 통합 파사드(Facade) 및 라우트 오케스트레이터
- * - 🧩 [ESM 파사드 분리] adminAuthRoutes(세션·로그인·대시보드) + adminLibraryRoutes + adminUserRoutes + adminSystemRoutes 조합
+ * - 🧩 [ESM 파사드 분리] adminSession(SSOT) + adminAuthRoutes + adminLibraryRoutes + adminUserRoutes + adminSystemRoutes 조합
  * - 🔄 [100% 공개 계약 보존] 기존 parseCookies, isAuthenticated, createAdminSession, destroyAdminSession, render*, handleAdminRoute 유지
  * - ⚡ [비관리자 경로 무부하 통과] /admin*, /settings 외 경로는 readEnvFile 호출 없이 즉시 false 반환
  */
@@ -12,9 +12,9 @@ import {
   parseCookies,
   isAuthenticated,
   createAdminSession,
-  destroyAdminSession,
-  handleAdminAuthRoute
-} from './routes/admin/adminAuthRoutes.js';
+  destroyAdminSession
+} from './core/adminSession.js';
+import { handleAdminAuthRoute } from './routes/admin/adminAuthRoutes.js';
 import { handleAdminUserRoute } from './routes/admin/adminUserRoutes.js';
 import { handleAdminSystemRoute } from './routes/admin/adminSystemRoutes.js';
 

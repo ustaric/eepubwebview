@@ -2,7 +2,7 @@
  * @file src/services/apiKey/apiKeyOtpService.js
  * @description 3분 유효 6자리 일회용 기기 연결 번호(OTP) 발급, 만료 청소 및 게스트 기기 교환 서비스
  * - 🔢 [1회성 6자리 OTP] issueDeviceOtp / verifyAndExchangeDeviceOtp 제공 및 재사용 원천 차단
- * - ⏱️ [인메모리 TTL 관리] deviceOtpStore(Map) 단독 소유 및 60초 만료 청소 타이머 내장
+ * - ⏱️ [인메모리 TTL 관리] deviceOtpStore(Map) 단독 소유 및 60초 만료 청소 타이머(.unref()) 내장
  * - 🔒 [계정·기기 선검증] 폐기/만료/차단/기기한도 검사 후 게스트 기기 등록 및 deviceToken 발급
  */
 
@@ -25,8 +25,8 @@ const OTP_TTL_MS = 3 * 60 * 1000;
  */
 const deviceOtpStore = new Map();
 
-// 1분마다 만료된 OTP 자동 청소
-setInterval(() => {
+// 1분마다 만료된 OTP 자동 청소 (.unref() 적용으로 테스트/종료 비차단)
+const otpCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [code, item] of deviceOtpStore.entries()) {
     if (now > item.expiresAt) {
@@ -34,11 +34,14 @@ setInterval(() => {
     }
   }
 }, 60 * 1000);
+if (otpCleanupTimer.unref) {
+  otpCleanupTimer.unref();
+}
 
 /**
  * [Host 기기] 3분 유효 6자리 일회용 연결 번호를 발급합니다.
- * @param {string} folderName
- * @param {string} rawApiKey
+ * @param {string} folderName - 호스트 서재 폴더명('root' 또는 'user_xxxx')
+ * @param {string} rawApiKey - 연결 전달할 원문 API 키
  * @returns {{ success: boolean, code?: string, displayCode?: string, expiresInSeconds?: number, error?: string }}
  */
 export function issueDeviceOtp(folderName, rawApiKey) {
@@ -81,9 +84,9 @@ export function issueDeviceOtp(folderName, rawApiKey) {
  * 🔢 [Guest 기기] 6자리 연결 번호 검증, 기기 정식 등록, 기기 비밀 토큰(deviceToken) 발급 및 API 키 교환 (1회성 파쇄)
  * @param {string} inputCode - 6자리 숫자 코드
  * @param {Object} [deviceInfo={}] - 게스트 기기 식별 정보
- * @param {string} [deviceInfo.deviceId]
- * @param {string} [deviceInfo.deviceName]
- * @param {string} [deviceInfo.clientIp]
+ * @param {string} [deviceInfo.deviceId] - 기기 고유 ID
+ * @param {string} [deviceInfo.deviceName] - 기기 표시 이름
+ * @param {string} [deviceInfo.clientIp] - 요청 클라이언트 IP
  * @returns {{ success: boolean, folderName?: string, apiKey?: string, deviceToken?: string|null, error?: string }}
  */
 export function verifyAndExchangeDeviceOtp(inputCode, { deviceId = '', deviceName = '', clientIp = '' } = {}) {

@@ -3,11 +3,12 @@
  * @description HTTP 요청 파싱, CORS, Rate Limiting, 상수 시간 비밀 대조 및 응답 생성 전담 공통 인프라 유틸리티 모듈
  * - 🛡️ [CORS & 보안 헤더 자동 주입] injectSecurityHeaders 연동, ALLOWED_ORIGIN 기반 동적 CORS 및 Vary: Origin 캐시 격리 헤더 제어
  * - 🔒 [상수 시간 비밀 대조(Constant-Time Compare)] safeCompareSecret 탑재로 Root API 키 비교 시 타이밍 공격 원천 차단
- * - 🚦 [IP 기반 요청 폭주 방어] 1분 단위 요청 제한 및 5분 주기 메모리 자가 소독(GC)
+ * - 🚦 [IP 기반 요청 폭주 방어] 1분 단위 요청 제한 및 5분 주기 메모리 자가 소독(GC, .unref() 적용)
  * - 🔒 [OTP 무차별 대입 방어] 1분 내 5회 실패 시 10분 강제 락 및 실시간 대기 시간(분) 산출
  * - 🔑 [인증 식별자 지능형 추출] Header(X-API-KEY / Authorization Bearer) 및 URL Query(?apiKey) 통합 파싱
  * - 📱 [기기 식별 헤더 정규화] X-Device-Id, X-Device-Name, X-Device-Token 안전 추출
  * - 📦 [차등 바디 수신 버퍼] 스트리밍 청크 누적 및 한도 초과 즉시 연결 파기(Fail-Safe)
+ * - 🔄 [동적 READER_URL & XSS 방어] sendHtmlResponse에서 최신 READER_URL 참조 및 htmlUtils.escapeHtml 적용
  */
 
 import crypto from 'crypto';
@@ -15,6 +16,7 @@ import { URL } from 'url';
 import { config } from '../config.js';
 import { readEnvFile } from './envManager.js';
 import { injectSecurityHeaders } from './securityGuard.js';
+import { escapeHtml } from './core/htmlUtils.js';
 
 /**
  * 🛡️ [Rate Limiting] 메모리 기반 IP별 요청 제한 저장소
@@ -26,8 +28,8 @@ const rateLimitMap = new Map();
  */
 const otpAttemptMap = new Map();
 
-// 5분 주기 만료된 RateLimit 메모리 자가 소독
-setInterval(() => {
+// 5분 주기 만료된 RateLimit 메모리 자가 소독 (.unref() 적용으로 테스트/프로세스 종료 비차단)
+const rateLimitCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [ip, data] of rateLimitMap.entries()) {
     if (now > data.resetTime) rateLimitMap.delete(ip);
@@ -38,6 +40,9 @@ setInterval(() => {
     }
   }
 }, 5 * 60 * 1000);
+if (rateLimitCleanupTimer.unref) {
+  rateLimitCleanupTimer.unref();
+}
 
 /**
  * 🔒 [상수 시간 비밀 대조] 두 비밀 문자열을 SHA-256 해시 버퍼로 고정 변환 후 상수 시간 비교합니다.
@@ -59,21 +64,21 @@ export function safeCompareSecret(secretA, secretB) {
 
 /**
  * 클라이언트의 실제 IP 주소를 추출합니다. (리버스 프록시 X-Forwarded-For 지원)
- * @param {import('http').IncomingMessage} req 
- * @returns {string}
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @returns {string} 클라이언트 IP 주소
  */
 export function getClientIp(req) {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded) {
+  const forwarded = req?.headers?.['x-forwarded-for'];
+  if (forwarded && typeof forwarded === 'string') {
     return forwarded.split(',')[0].trim();
   }
-  return req.socket.remoteAddress || '127.0.0.1';
+  return req?.socket?.remoteAddress || '127.0.0.1';
 }
 
 /**
  * IP별 분당 요청 횟수를 검사합니다.
- * @param {import('http').IncomingMessage} req 
- * @param {number} [maxRequests=120] 
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {number} [maxRequests=120] - 분당 최대 허용 요청 수
  * @returns {boolean} 허용 여부
  */
 export function checkRateLimit(req, maxRequests = 120) {
@@ -99,7 +104,7 @@ export function checkRateLimit(req, maxRequests = 120) {
 
 /**
  * OTP 인증 시도 횟수 제한을 검사합니다. (5회 실패 시 10분 락)
- * @param {string} ip 
+ * @param {string} ip - 클라이언트 IP 주소
  * @returns {{ allowed: boolean, waitMinutes?: number }}
  */
 export function checkOtpRateLimit(ip) {
@@ -127,7 +132,8 @@ export function checkOtpRateLimit(ip) {
 
 /**
  * OTP 인증 실패 카운트를 1 증가시킵니다.
- * @param {string} ip 
+ * @param {string} ip - 클라이언트 IP 주소
+ * @returns {void}
  */
 export function recordOtpFailure(ip) {
   const now = Date.now();
@@ -142,7 +148,8 @@ export function recordOtpFailure(ip) {
 
 /**
  * OTP 인증 성공 시 실패 카운트를 소독합니다.
- * @param {string} ip 
+ * @param {string} ip - 클라이언트 IP 주소
+ * @returns {void}
  */
 export function clearOtpFailure(ip) {
   otpAttemptMap.delete(ip);
@@ -150,9 +157,9 @@ export function clearOtpFailure(ip) {
 
 /**
  * 헤더, Bearer 토큰, 쿼리 파라미터에서 API 키를 통합 추출합니다.
- * @param {import('http').IncomingMessage} req 
- * @param {URL} reqUrl 
- * @returns {string|null}
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {URL} reqUrl - 파싱된 요청 URL 객체
+ * @returns {string|null} 추출된 API 키 또는 null
  */
 export function extractApiKey(req, reqUrl) {
   const customHeader = req.headers['x-api-key'];
@@ -171,8 +178,8 @@ export function extractApiKey(req, reqUrl) {
 
 /**
  * 헤더 또는 쿼리에서 기기 식별 정보를 안전하게 추출합니다.
- * @param {import('http').IncomingMessage} req 
- * @param {URL} reqUrl 
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {URL} reqUrl - 파싱된 요청 URL 객체
  * @returns {{ deviceId: string, deviceName: string, deviceToken: string }}
  */
 export function extractDeviceInfo(req, reqUrl) {
@@ -195,8 +202,8 @@ export function extractDeviceInfo(req, reqUrl) {
 
 /**
  * 엄격 출처(ALLOWED_ORIGIN) 설정 여부 및 클라이언트 요청 출처 유효성을 검증합니다.
- * @param {import('http').IncomingMessage} req 
- * @returns {boolean}
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @returns {boolean} 허용된 출처 여부
  */
 export function isAllowedClientOrigin(req) {
   const env = readEnvFile();
@@ -217,7 +224,7 @@ export function isAllowedClientOrigin(req) {
       const refererUrl = new URL(referer);
       const refererOrigin = refererUrl.origin.toLowerCase();
       return allowedList.includes(refererOrigin);
-    } catch (e) {
+    } catch (_) {
       return false;
     }
   }
@@ -230,8 +237,9 @@ export function isAllowedClientOrigin(req) {
 
 /**
  * 보안 응답 헤더 및 CORS 접근 허용 헤더를 주입합니다.
- * @param {import('http').IncomingMessage} req 
- * @param {import('http').ServerResponse} res 
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {import('http').ServerResponse} res - HTTP 응답 객체
+ * @returns {void}
  */
 export function setCorsHeaders(req, res) {
   injectSecurityHeaders(res);
@@ -259,10 +267,11 @@ export function setCorsHeaders(req, res) {
 
 /**
  * JSON 응답을 전송합니다.
- * @param {import('http').IncomingMessage} req 
- * @param {import('http').ServerResponse} res 
- * @param {number} statusCode 
- * @param {any} payload 
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {import('http').ServerResponse} res - HTTP 응답 객체
+ * @param {number} statusCode - HTTP 상태 코드
+ * @param {any} payload - JSON 직렬화할 응답 데이터
+ * @returns {void}
  */
 export function sendJsonResponse(req, res, statusCode, payload) {
   setCorsHeaders(req, res);
@@ -272,27 +281,32 @@ export function sendJsonResponse(req, res, statusCode, payload) {
 
 /**
  * OAuth 완료 또는 에러 안내용 HTML 페이지 응답을 전송합니다.
- * @param {import('http').IncomingMessage} req 
- * @param {import('http').ServerResponse} res 
- * @param {number} statusCode 
- * @param {string} title 
- * @param {string} message 
- * @param {boolean} [isSuccess=true] 
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {import('http').ServerResponse} res - HTTP 응답 객체
+ * @param {number} statusCode - HTTP 상태 코드
+ * @param {string} title - 페이지 제목
+ * @param {string} message - 안내 메시지
+ * @param {boolean} [isSuccess=true] - 성공 여부
+ * @returns {void}
  */
 export function sendHtmlResponse(req, res, statusCode, title, message, isSuccess = true) {
   setCorsHeaders(req, res);
   res.writeHead(statusCode, { 'Content-Type': 'text/html; charset=utf-8' });
 
+  const env = readEnvFile();
   const icon = isSuccess ? '✅' : '❌';
   const color = isSuccess ? '#10b981' : '#ef4444';
-  const returnUrl = config.security.readerUrl || '/';
+  const rawReturnUrl = (env.READER_URL || config.security.readerUrl || '/').trim();
+  const safeReturnUrl = escapeHtml(rawReturnUrl || '/');
+  const safeTitle = escapeHtml(title);
+  const safeMessage = escapeHtml(message);
 
   const html = `<!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title} - EPUB Reader Auth</title>
+  <title>${safeTitle} - EPUB Reader Auth</title>
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -351,9 +365,9 @@ export function sendHtmlResponse(req, res, statusCode, title, message, isSuccess
 <body>
   <div class="card">
     <div class="icon">${icon}</div>
-    <h1>${title}</h1>
-    <p>${message}</p>
-    <a href="${returnUrl}" class="btn">EPUB 서재로 돌아가기</a>
+    <h1>${safeTitle}</h1>
+    <p>${safeMessage}</p>
+    <a href="${safeReturnUrl}" class="btn">EPUB 서재로 돌아가기</a>
   </div>
 </body>
 </html>`;
@@ -363,18 +377,21 @@ export function sendHtmlResponse(req, res, statusCode, title, message, isSuccess
 
 /**
  * 요청 바디(Body)를 Buffer로 안전하게 수신합니다. (최대 바이트 초과 시 연결 즉각 파기)
- * @param {import('http').IncomingMessage} req 
- * @param {number} [maxBytes=5242880] 
- * @returns {Promise<Buffer>}
+ * @param {import('http').IncomingMessage} req - HTTP 요청 객체
+ * @param {number} [maxBytes=5242880] - 최대 허용 바이트 수 (기본 5MB)
+ * @returns {Promise<Buffer>} 수신 완료된 전체 바디 버퍼
  */
 export function readRequestBodyBuffer(req, maxBytes = 5242880) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let received = 0;
+    let settled = false;
 
-    req.on('data', chunk => {
+    req.on('data', (chunk) => {
+      if (settled) return;
       received += chunk.length;
       if (received > maxBytes) {
+        settled = true;
         req.destroy();
         reject(new Error(`요청 크기가 한도(${(maxBytes / 1024 / 1024).toFixed(1)}MB)를 초과했습니다.`));
       } else {
@@ -382,7 +399,16 @@ export function readRequestBodyBuffer(req, maxBytes = 5242880) {
       }
     });
 
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', err => reject(err));
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks));
+    });
+
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }

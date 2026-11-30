@@ -1,7 +1,9 @@
 /**
  * @file googleAuth.js
  * @description Google OAuth2 클라이언트 생성, 로그인 URL 발급, 코드 교환 및 토큰 갱신 전담 모듈
- * - 🚦 [Single-Flight & 단기 캐싱] 동시 /api/access-token 요청 시 중복 Google OAuth 갱신 방지 및 만료 전 캐시 재사용
+ * - 🔄 [동적 자격증명 재바인딩] /admin/save 등으로 Client ID/Secret/Redirect URI 변경 시 재시작 없이 OAuth2Client 자동 재생성
+ * - 🚦 [Single-Flight & 세대 경계 보호] 동시 /api/access-token 요청 병합 및 자격증명 변경 중 stale 토큰 캐시 오염 차단
+ * - 🧹 [타이머 자가 정리] stateStore 백그라운드 청소 타이머 .unref() 적용 및 최대 엔트리 수 상한 보호
  */
 
 import { OAuth2Client } from 'google-auth-library';
@@ -10,30 +12,52 @@ import { config } from './config.js';
 import { saveRefreshToken, getRefreshToken, hasRefreshToken } from './tokenStore.js';
 
 /**
- * 전역 싱글톤 Google OAuth2 클라이언트 (로그인 URL 생성 및 인가 코드 교환 전용)
- */
-const oauth2Client = new OAuth2Client(
-  config.google.clientId,
-  config.google.clientSecret,
-  config.google.redirectUri
-);
-
-/**
  * CSRF 방지용 state 메모리 저장소 (생성 시각 기록, 10분 유효기간)
  * @type {Map<string, number>}
  */
 const stateStore = new Map();
 const STATE_TTL_MS = 10 * 60 * 1000; // 10분
+const MAX_STATE_ENTRIES = 1000;
 
 // 만료 5분 전 선제 갱신 버퍼 및 Single-Flight 상태 홀더
 const TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
+/** @type {OAuth2Client|null} */
+let oauth2Client = null;
+let activeCredSignature = '';
 /** @type {{ access_token: string, token_type: string, expiresAtMs: number } | null} */
 let cachedAccessToken = null;
 /** @type {Promise<{ access_token: string, expires_in: number, token_type: string }> | null} */
 let inFlightRefreshPromise = null;
+let inFlightCredSignature = '';
+
+/**
+ * 현재 Google OAuth 자격증명 서명 문자열을 반환합니다.
+ * @returns {string} clientId|clientSecret|redirectUri 서명
+ */
+function getCredentialSignature() {
+  const { clientId, clientSecret, redirectUri } = config.google;
+  return `${clientId || ''}|${clientSecret || ''}|${redirectUri || ''}`;
+}
+
+/**
+ * 최신 config.google 설정과 동기화된 OAuth2Client 인스턴스를 반환합니다.
+ * 자격증명이 변경된 경우 클라이언트를 재생성하고 기존 Access Token 캐시를 무효화합니다.
+ * @returns {{ client: OAuth2Client, signature: string }}
+ */
+function getOAuth2Client() {
+  const currentSignature = getCredentialSignature();
+  if (!oauth2Client || activeCredSignature !== currentSignature) {
+    const { clientId, clientSecret, redirectUri } = config.google;
+    oauth2Client = new OAuth2Client(clientId, clientSecret, redirectUri);
+    activeCredSignature = currentSignature;
+    cachedAccessToken = null;
+  }
+  return { client: oauth2Client, signature: currentSignature };
+}
 
 /**
  * 만료된 state 정리 함수
+ * @returns {void}
  */
 function cleanupExpiredStates() {
   const now = Date.now();
@@ -44,6 +68,12 @@ function cleanupExpiredStates() {
   }
 }
 
+// 5분마다 만료된 state 백그라운드 소독 (.unref() 적용)
+const stateCleanupTimer = setInterval(cleanupExpiredStates, 5 * 60 * 1000);
+if (stateCleanupTimer.unref) {
+  stateCleanupTimer.unref();
+}
+
 /**
  * Google 로그인용 Authorization URL 및 검증용 State 생성
  * @returns {string} Google OAuth 로그인 URL
@@ -51,10 +81,18 @@ function cleanupExpiredStates() {
 export function generateAuthUrl() {
   cleanupExpiredStates();
 
+  if (stateStore.size >= MAX_STATE_ENTRIES) {
+    const oldestKey = stateStore.keys().next().value;
+    if (oldestKey) {
+      stateStore.delete(oldestKey);
+    }
+  }
+
+  const { client } = getOAuth2Client();
   const state = crypto.randomBytes(32).toString('hex');
   stateStore.set(state, Date.now());
 
-  const authUrl = oauth2Client.generateAuthUrl({
+  const authUrl = client.generateAuthUrl({
     access_type: 'offline', // 반드시 refresh_token 발급받기 위함
     prompt: 'consent',      // 동의 창을 항상 강제하여 refresh_token 재발급 보장
     scope: config.google.scopes,
@@ -97,7 +135,8 @@ export async function exchangeCodeForTokens(code) {
 
   try {
     console.log('[GoogleAuth] Google 인가 코드로 토큰 교환을 시도합니다.');
-    const { tokens } = await oauth2Client.getToken(code);
+    const { client } = getOAuth2Client();
+    const { tokens } = await client.getToken(code);
 
     if (tokens.refresh_token) {
       saveRefreshToken(tokens.refresh_token);
@@ -134,7 +173,9 @@ export async function getFreshAccessToken() {
     throw error;
   }
 
+  const { signature: startSignature } = getOAuth2Client();
   const now = Date.now();
+
   if (cachedAccessToken && now < (cachedAccessToken.expiresAtMs - TOKEN_EXPIRY_BUFFER_MS)) {
     const remainingSec = Math.max(60, Math.floor((cachedAccessToken.expiresAtMs - now) / 1000));
     return {
@@ -144,17 +185,20 @@ export async function getFreshAccessToken() {
     };
   }
 
-  if (inFlightRefreshPromise) {
+  if (inFlightRefreshPromise && inFlightCredSignature === startSignature) {
     console.log('[GoogleAuth:SingleFlight] 진행 중인 Access Token 갱신 요청을 공유합니다.');
     return await inFlightRefreshPromise;
   }
 
-  inFlightRefreshPromise = (async () => {
+  const { clientId, clientSecret, redirectUri } = config.google;
+  inFlightCredSignature = startSignature;
+
+  const refreshTask = (async () => {
     try {
       const refreshClient = new OAuth2Client(
-        config.google.clientId,
-        config.google.clientSecret,
-        config.google.redirectUri
+        clientId,
+        clientSecret,
+        redirectUri
       );
       refreshClient.setCredentials({
         refresh_token: refreshToken
@@ -172,11 +216,13 @@ export async function getFreshAccessToken() {
         throw new Error('Google로부터 유효한 access_token을 수신하지 못했습니다.');
       }
 
-      cachedAccessToken = {
-        access_token: accessToken,
-        token_type: tokenType,
-        expiresAtMs: Date.now() + (expiresIn * 1000)
-      };
+      if (getCredentialSignature() === startSignature) {
+        cachedAccessToken = {
+          access_token: accessToken,
+          token_type: tokenType,
+          expiresAtMs: Date.now() + (expiresIn * 1000)
+        };
+      }
 
       console.log('[GoogleAuth] 새 Access Token 발급 완료 (유효 시간:', expiresIn, '초)');
 
@@ -186,15 +232,21 @@ export async function getFreshAccessToken() {
         token_type: tokenType
       };
     } catch (err) {
-      cachedAccessToken = null;
+      if (getCredentialSignature() === startSignature) {
+        cachedAccessToken = null;
+      }
       console.error('[GoogleAuth Error] Access Token 갱신 실패:', err.message);
       const error = new Error('Google Access Token 갱신에 실패했습니다: ' + err.message);
       error.status = 502;
       throw error;
     } finally {
-      inFlightRefreshPromise = null;
+      if (inFlightRefreshPromise === refreshTask) {
+        inFlightRefreshPromise = null;
+        inFlightCredSignature = '';
+      }
     }
   })();
 
-  return await inFlightRefreshPromise;
+  inFlightRefreshPromise = refreshTask;
+  return await refreshTask;
 }
