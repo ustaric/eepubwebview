@@ -6,7 +6,7 @@
  * - 📚 [도서 및 표지 바이너리 엔진] bookStorageEngine.js 연동으로 스마트 라우팅 및 6대 교차 탐색 404 박멸
  * - ⚙️ [설정 및 크래시 진단] settingsStorageEngine.js 연동으로 전역 설정 및 뷰어 결함 리포트 전담
  * - 🔍 [공유 서재 & 내부 복사] remoteLibraryEngine.js 연동으로 디렉터리 트리 브라우징, 공유 폴더 설정 및 0초 직통 도서 복사
- * - 🛡️ [무회귀 하위 호환성 100%] 기존 22대 storageService 인터페이스와 추가 4대 공용 계약 통합 제공
+ * - 🛡️ [무회귀 하위 호환성 100%] 기존 22대 storageService 인터페이스와 추가 공용 계약 통합 제공
  */
 
 // 1. 기반 컨텍스트 및 쿼터 검사 엔진
@@ -36,6 +36,7 @@ import {
 import {
   saveSettingsFile,
   getSettingsFile,
+  deleteSettingsFile,
   saveCrashReport,
   getCrashReportsList,
   getCrashReportPath,
@@ -82,6 +83,7 @@ export const storageService = {
   // ⚙️ 전역 설정, 통계, 업적, 묘비 I/O
   saveSettingsFile,
   getSettingsFile,
+  deleteSettingsFile,
 
   // 🔬 크래시 리포트 I/O
   saveCrashReport,
@@ -122,6 +124,7 @@ export {
   deleteBookAll,
   saveSettingsFile,
   getSettingsFile,
+  deleteSettingsFile,
   saveCrashReport,
   getCrashReportsList,
   getCrashReportPath,

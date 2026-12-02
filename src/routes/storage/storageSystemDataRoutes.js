@@ -3,7 +3,7 @@
  * @description 자체 스토리지 시스템 데이터·기기 슬롯·크래시 리포트(/api/storage/crash-reports*, /devices*, /settings*) 라우터
  * - 🛑 [크래시 리포트 수신] ENABLE_CRASH_REPORTS=false 시 403 차단, 사용자 crash-reports/ 샌드박스 저장 및 용량 통제
  * - 📱 [등록 기기 관리] GET /api/storage/devices 및 DELETE /api/storage/devices/:id 슬롯 반환
- * - ⚙️ [설정 파일 I/O] GET/POST /api/storage/settings/:fileName 동기화 처리 및 용량 통제 (묘비 동기화 데드락 예외 포함)
+ * - ⚙️ [설정 파일 I/O] GET/POST/DELETE /api/storage/settings/:fileName 동기화 처리 및 용량 통제 (묘비 동기화 데드락 예외 포함)
  * - 🏛️ [파사드 경계 준수] 모든 스토리지 엔진 호출은 src/storageService.js 단일 창구를 경유
  */
 
@@ -169,6 +169,10 @@ export async function handleStorageSystemDataRoute(req, res, pathname, clientIp,
   // 15. 시스템 및 동기화 설정 파일 관리 (/api/storage/settings/:fileName)
   if (pathname.startsWith('/api/storage/settings/')) {
     const fileName = decodeURIComponent(pathname.replace('/api/storage/settings/', ''));
+    if (!fileName || !fileName.trim()) {
+      sendJsonResponse(req, res, 400, { error: '유효하지 않은 설정 파일명입니다.' });
+      return true;
+    }
 
     if (req.method === 'POST') {
       const safeSettingsName = sanitizeFileName(fileName);
@@ -231,6 +235,22 @@ export async function handleStorageSystemDataRoute(req, res, pathname, clientIp,
         return true;
       }
       sendJsonResponse(req, res, 200, data);
+      return true;
+    }
+
+    if (req.method === 'DELETE') {
+      const deleted = await withUserStorageLock(targetUserFolder, () =>
+        storageService.deleteSettingsFile(fileName, targetUserFolder)
+      );
+      auditLogger.recordAccessLog({
+        ip: clientIp,
+        userAgent,
+        action: '🗑️ 시스템 설정 파일 삭제',
+        target: `${fileName} (${targetUserFolder || 'root'})`,
+        status: 200,
+        user: authenticatedUserMemo
+      });
+      sendJsonResponse(req, res, 200, { ok: true, fileName, deleted });
       return true;
     }
   }

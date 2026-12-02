@@ -1,7 +1,7 @@
 /**
  * @file src/services/storage/settingsStorageEngine.js
  * @description 전역 환경설정, 독서 통계, 업적, 볼트 마스터키, 묘비 및 뷰어 크래시 리포트 전담 I/O 엔진
- * - ⚙️ [전역 설정 I/O] 사용자 샌드박스별 settings/ 폴더 자동 라우팅 및 안전 쓰기
+ * - ⚙️ [전역 설정 I/O] 사용자 샌드박스별 settings/ 폴더 자동 라우팅, 안전 쓰기 및 삭제 지원
  * - 🔬 [크래시 리포트 I/O] 사용자 샌드박스별 crash-reports/ 격리 저장 및 관리자 통합 조회·다운로드·정리 지원
  * - 🛡️ [경로 보안 실측] validateSafePath 기반 파일명 소독 및 디스크 탈출 차단
  */
@@ -25,8 +25,8 @@ import {
 
 /**
  * 전역 설정 JSON 파일 저장
- * @param {string} fileName 
- * @param {any} data 
+ * @param {string} fileName
+ * @param {any} data
  * @param {string|null} [userFolder=null]
  * @returns {boolean}
  */
@@ -50,7 +50,7 @@ export function saveSettingsFile(fileName, data, userFolder = null) {
 
 /**
  * 전역 설정 JSON 파일 읽기
- * @param {string} fileName 
+ * @param {string} fileName
  * @param {string|null} [userFolder=null]
  * @returns {any|null}
  */
@@ -64,6 +64,32 @@ export function getSettingsFile(fileName, userFolder = null) {
 
   const targetFile = path.join(ctx.settingsDir, safeName);
   return readJsonSafely(targetFile);
+}
+
+/**
+ * 전역 설정 JSON 파일 삭제
+ * @param {string} fileName
+ * @param {string|null} [userFolder=null]
+ * @returns {boolean}
+ */
+export function deleteSettingsFile(fileName, userFolder = null) {
+  const safeName = sanitizeFileName(fileName);
+  if (!safeName) return false;
+
+  const ctx = resolveStorageContext(userFolder);
+  const pathCheck = validateSafePath(ctx.settingsDir, safeName);
+  if (!pathCheck.safe) return false;
+
+  const targetFile = path.join(ctx.settingsDir, safeName);
+  if (!fs.existsSync(targetFile)) return false;
+
+  try {
+    fs.unlinkSync(targetFile);
+    console.log(`🗑️ [StorageService:SettingsDeleted] 설정 파일 삭제 완료: '${safeName}' (경로: ${ctx.settingsDir})`);
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 
 // =========================================================================
@@ -101,8 +127,8 @@ function getTargetCrashReportDirs(userFolder = null) {
 
 /**
  * 뷰어 조판 결함 및 크래시 리포트 저장 (사용자별 crash-reports/ 폴더 격리 저장)
- * @param {string} fileName 
- * @param {any} data 
+ * @param {string} fileName
+ * @param {any} data
  * @param {string|null} [userFolder=null]
  * @returns {boolean}
  */
@@ -172,7 +198,7 @@ export function getCrashReportsList(userFolder = null) {
 
 /**
  * 특정 크래시 리포트 파일 경로 및 크기 반환
- * @param {string} fileName 
+ * @param {string} fileName
  * @param {string|null} [userFolder=null]
  * @returns {{ filePath: string, size: number } | null}
  */
@@ -201,7 +227,7 @@ export function getCrashReportPath(fileName, userFolder = null) {
 
 /**
  * 단일 크래시 리포트 파일 삭제
- * @param {string} fileName 
+ * @param {string} fileName
  * @param {string|null} [userFolder=null]
  * @returns {boolean}
  */

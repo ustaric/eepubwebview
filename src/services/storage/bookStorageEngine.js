@@ -2,9 +2,9 @@
  * @file src/services/storage/bookStorageEngine.js
  * @description 도서 메타데이터, EPUB 바이너리, WebP 표지 I/O, 원자적 보관/복원 이동, 도서 완전 삭제 및 올인원 통합 스냅샷/고아 표지 자가소독 엔진
  * - ⚡ [올인원 통합 스냅샷 단일 쿼리] getUnifiedSnapshot으로 도서, 보관함, 설정, 통계, 업적, 묘비 일괄 취합
- * - 🧹 [고아 표지 서버 메타데이터 자동 자가 소독] 디스크에 실물 파일이 없는 낡은 cloudCoverFileName을 실측 검증하여 영구 소독
+ * - 🧹 [고아 표지 서버 메타데이터 자동 자가 소독] 디스크에 실물 파일이 없는 낡은 cloudCoverFileName을 exactOnly 실측 검증하여 영구 소독
  * - 📁 [원자적 도서 보관/복원 동기화] saveBookMetadata 실행 시 메타 JSON, .epub 원본, 모든 표지(.cover_) 파일을 books/ ⇄ archive/ 간 원자적 동시 이동
- * - 🎯 [6대 지능형 교차 탐색 ➔ 404 원천 박멸] getBookEpubPath, getCoverImagePath에 NFC/NFD 유니코드 및 구버전 파일명 폴백 탑재
+ * - 🎯 [6대 지능형 교차 탐색 + exactOnly 분리] getBookEpubPath, getCoverImagePath에 NFC/NFD 폴백 및 HEAD/해시 중복 검사용 exactOnly 모드 탑재
  * - 🛡️ [securityGuard 결속] validateSafePath 기반 심볼릭 링크 탈출 차단 및 실측 검증
  * - 🖼️ [단일 표지 안전 삭제 & 완전 삭제] deleteCoverImage 및 deleteBookAll로 디스크 잔존 파일 영구 파쇄
  */
@@ -27,7 +27,7 @@ import {
 
 /**
  * 도서 메타데이터, 보관 도서, 전역 설정, 통계, 업적, 묘비를 단일 객체로 취합하여 반환
- * @param {string|null} [userFolder=null] 
+ * @param {string|null} [userFolder=null]
  * @returns {Promise<Object>}
  */
 export async function getUnifiedSnapshot(userFolder = null) {
@@ -52,9 +52,9 @@ export async function getUnifiedSnapshot(userFolder = null) {
       if (bookMeta && bookMeta.bookId) {
         bookMeta.isArchived = false;
 
-        // 🌟 [핵심 자가 소독] cloudCoverFileName이 지정되어 있는데 실제 디스크에 실물 표지 파일이 존재하는지 검증!
+        // 🌟 [핵심 자가 소독] cloudCoverFileName이 지정되어 있는데 실제 디스크에 실물 표지 파일이 존재하는지 exactOnly 검증
         if (bookMeta.cloudCoverFileName) {
-          const coverCheck = getCoverImagePath(bookMeta.cloudCoverFileName, userFolder);
+          const coverCheck = getCoverImagePath(bookMeta.cloudCoverFileName, userFolder, { exactOnly: true });
           if (!coverCheck) {
             // 디스크에 실물 파일이 없는 고아 표지 감지 ➔ 실물 대체 표지 탐색
             const candidates = generateFilenameCandidates(bookMeta.bookId);
@@ -105,7 +105,7 @@ export async function getUnifiedSnapshot(userFolder = null) {
 
         // 보관 도서도 고아 표지 실측 및 자동 소독
         if (archivedMeta.cloudCoverFileName) {
-          const coverCheck = getCoverImagePath(archivedMeta.cloudCoverFileName, userFolder);
+          const coverCheck = getCoverImagePath(archivedMeta.cloudCoverFileName, userFolder, { exactOnly: true });
           if (!coverCheck) {
             archivedMeta.cloudCoverFileName = "";
             archivedMeta.coverHash = "";
@@ -138,8 +138,8 @@ export async function getUnifiedSnapshot(userFolder = null) {
 
 /**
  * 도서 메타데이터 JSON 저장 및 바이너리/표지 물리적 폴더 일괄 이동
- * @param {string} bookId 
- * @param {Object} bookData 
+ * @param {string} bookId
+ * @param {Object} bookData
  * @param {string|null} [userFolder=null]
  * @returns {boolean}
  */
@@ -204,7 +204,7 @@ export function saveBookMetadata(bookId, bookData, userFolder = null) {
 
 /**
  * 🔍 특정 도서 메타데이터 조회 (3단계 지능형 교차 탐색)
- * @param {string} bookId 
+ * @param {string} bookId
  * @param {string|null} [userFolder=null]
  * @returns {Object|null}
  */
@@ -226,8 +226,8 @@ export function getBookMetadata(bookId, userFolder = null) {
 
 /**
  * EPUB 원본 파일 바이너리 저장 (보관 도서 스마트 라우팅 지원)
- * @param {string} bookId 
- * @param {Buffer} buffer 
+ * @param {string} bookId
+ * @param {Buffer} buffer
  * @param {string|null} [userFolder=null]
  * @returns {boolean}
  */
@@ -255,7 +255,7 @@ export function saveBookEpub(bookId, buffer, userFolder = null) {
 
 /**
  * 🎯 EPUB 원본 파일 경로 반환 (3단계 지능형 교차 탐색 ➔ 404 박멸)
- * @param {string} bookId 
+ * @param {string} bookId
  * @param {string|null} [userFolder=null]
  * @returns {{ filePath: string, size: number } | null}
  */
@@ -294,8 +294,8 @@ export function getBookEpubPath(bookId, userFolder = null) {
 
 /**
  * 표지 이미지 바이너리 저장 (보관 도서 스마트 라우팅 지원)
- * @param {string} fileName 
- * @param {Buffer} buffer 
+ * @param {string} fileName
+ * @param {Buffer} buffer
  * @param {string|null} [userFolder=null]
  * @returns {boolean}
  */
@@ -327,13 +327,15 @@ export function saveCoverImage(fileName, buffer, userFolder = null) {
 
 /**
  * 🎯 [표지 이미지 실물 경로 정밀 탐색 엔진]
- * @param {string} fileName 
+ * @param {string} fileName
  * @param {string|null} [userFolder=null]
+ * @param {{ exactOnly?: boolean }} [options={}] - exactOnly=true일 경우 1차 파일명 후보 일치만 검사하고 2차 접두사 폴백을 생략
  * @returns {{ filePath: string, size: number } | null}
  */
-export function getCoverImagePath(fileName, userFolder = null) {
+export function getCoverImagePath(fileName, userFolder = null, options = {}) {
   if (!fileName) return null;
 
+  const exactOnly = Boolean(options && options.exactOnly);
   const cleanFileName = String(fileName).replace(/^covers[/\\]/i, '').trim();
   const candidates = generateFilenameCandidates(cleanFileName);
   const ctx = resolveStorageContext(userFolder);
@@ -358,6 +360,10 @@ export function getCoverImagePath(fileName, userFolder = null) {
     }
   }
 
+  if (exactOnly) {
+    return null;
+  }
+
   // 🌟 2차 스마트 폴백: 해당 도서 접두사를 포함하는 모든 실물 .webp 표지 자동 매칭
   const coverPrefixMatch = cleanFileName.match(/^(.*?)\.cover_/);
   if (coverPrefixMatch) {
@@ -368,8 +374,8 @@ export function getCoverImagePath(fileName, userFolder = null) {
       if (!fs.existsSync(dir)) continue;
       try {
         const files = fs.readdirSync(dir);
-        const fallbackFile = files.find(f => 
-          f.endsWith('.webp') && 
+        const fallbackFile = files.find(f =>
+          f.endsWith('.webp') &&
           prefixCandidates.some(cand => f.startsWith(`${cand}.cover_`))
         );
 
@@ -393,7 +399,7 @@ export function getCoverImagePath(fileName, userFolder = null) {
 
 /**
  * 단일 표지 이미지 파일 삭제
- * @param {string} fileName 
+ * @param {string} fileName
  * @param {string|null} [userFolder=null]
  * @returns {boolean}
  */
@@ -426,7 +432,7 @@ export function deleteCoverImage(fileName, userFolder = null) {
 
 /**
  * 🗑️ 도서 완전 삭제 (메타데이터 JSON, EPUB 본문, 모든 WebP 표지 일괄 영구 파쇄)
- * @param {string} bookId 
+ * @param {string} bookId
  * @param {string|null} [userFolder=null]
  * @returns {number} 실제 삭제된 파일 총 개수
  */
@@ -441,7 +447,7 @@ export function deleteBookAll(bookId, userFolder = null) {
     if (!fs.existsSync(dir)) return;
     const files = fs.readdirSync(dir);
     files.forEach((f) => {
-      const isMatch = candidates.some((cand) => 
+      const isMatch = candidates.some((cand) =>
         f === `${cand}.json` || f === `${cand}.epub` || f.startsWith(`${cand}.cover_`)
       );
       if (isMatch) {

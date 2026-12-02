@@ -4,7 +4,7 @@
  * - 📚 [통합 스냅샷] GET /api/storage/snapshot 및 기기별 remoteLibraryAccessible 권한 플래그 반환
  * - 📖 [도서 메타 & 보관함] GET/POST/DELETE /api/storage/books/:id, GET /api/storage/archive/:id (메타 저장 용량 통제 포함)
  * - 📦 [EPUB 바이너리 I/O] 사전·사후 실측 용량 할당량(413) 직렬화 검사 및 GET/HEAD/POST /api/storage/books/:id/epub 스트리밍
- * - 🖼️ [표지 이미지 I/O] 용량 할당량(413) 직렬화 검사 및 /api/storage/covers/* · /api/storage/books/*.webp 직통 매칭
+ * - 🖼️ [표지 이미지 I/O] 용량 할당량(413) 직렬화 검사, HEAD/?exact=1 정확 일치 검사 및 /api/storage/covers/* 직통 매칭
  * - 🏛️ [파사드 경계 준수] 모든 스토리지 엔진 호출은 src/storageService.js 단일 창구를 경유
  */
 
@@ -23,6 +23,22 @@ import {
   sendJsonResponse,
   readRequestBodyBuffer
 } from '../../httpUtils.js';
+
+/**
+ * 표지 조회 요청이 정확 일치(exactOnly) 모드인지 판별합니다.
+ * HEAD 요청이거나 ?exact=1 쿼리가 포함된 경우 2차 접두사 폴백을 비활성화합니다.
+ * @param {import('http').IncomingMessage} req
+ * @returns {boolean}
+ */
+function isExactCoverRequest(req) {
+  if (req.method === 'HEAD') return true;
+  try {
+    const parsed = new URL(req.url || '/', 'http://localhost');
+    return parsed.searchParams.get('exact') === '1';
+  } catch (_) {
+    return false;
+  }
+}
 
 /**
  * 스냅샷, 도서 메타/EPUB, 보관함 및 표지 이미지 관련 HTTP 요청을 처리합니다.
@@ -78,7 +94,8 @@ export async function handleStorageBookRoute(req, res, pathname, clientIp, userA
 
     if (rawEnd.endsWith('.webp') && (req.method === 'GET' || req.method === 'HEAD')) {
       const coverFileName = decodeURIComponent(rawEnd);
-      const info = storageService.getCoverImagePath(coverFileName, targetUserFolder);
+      const exactOnly = isExactCoverRequest(req);
+      const info = storageService.getCoverImagePath(coverFileName, targetUserFolder, { exactOnly });
       if (!info) {
         if (req.method === 'HEAD') {
           setCorsHeaders(req, res);
@@ -97,6 +114,11 @@ export async function handleStorageBookRoute(req, res, pathname, clientIp, userA
       });
       if (req.method === 'HEAD') { res.end(); return true; }
       fs.createReadStream(info.filePath).pipe(res);
+      return true;
+    }
+
+    if (!bookId || !bookId.trim()) {
+      sendJsonResponse(req, res, 400, { error: '유효하지 않은 bookId 입니다.' });
       return true;
     }
 
@@ -183,6 +205,10 @@ export async function handleStorageBookRoute(req, res, pathname, clientIp, userA
   if (req.method === 'GET' && pathname.startsWith('/api/storage/archive/')) {
     const rawEnd = pathname.replace('/api/storage/archive/', '');
     const bookId = decodeURIComponent(rawEnd).replace(/\.json$/i, '');
+    if (!bookId || !bookId.trim()) {
+      sendJsonResponse(req, res, 400, { error: '유효하지 않은 bookId 입니다.' });
+      return true;
+    }
     const meta = storageService.getBookMetadata(bookId, targetUserFolder);
     if (!meta || meta.isArchived !== true) {
       auditLogger.recordAccessLog({ ip: clientIp, userAgent, action: '보관 도서 메타 조회 실패', target: bookId, status: 404, user: authenticatedUserMemo });
@@ -198,6 +224,10 @@ export async function handleStorageBookRoute(req, res, pathname, clientIp, userA
   if (pathname.startsWith('/api/storage/books/') && pathname.endsWith('/epub')) {
     const rawSegment = pathname.replace('/api/storage/books/', '').replace(/\/epub$/, '');
     const bookId = decodeURIComponent(rawSegment);
+    if (!bookId || !bookId.trim()) {
+      sendJsonResponse(req, res, 400, { error: '유효하지 않은 bookId 입니다.' });
+      return true;
+    }
 
     if (req.method === 'POST') {
       const safeId = sanitizeFileName(bookId);
@@ -305,6 +335,10 @@ export async function handleStorageBookRoute(req, res, pathname, clientIp, userA
   // 14. 표지 이미지 관리 (/api/storage/covers/:fileName)
   if (pathname.startsWith('/api/storage/covers/')) {
     const fileName = decodeURIComponent(pathname.replace('/api/storage/covers/', ''));
+    if (!fileName || !fileName.trim()) {
+      sendJsonResponse(req, res, 400, { error: '유효하지 않은 표지 파일명입니다.' });
+      return true;
+    }
 
     if (req.method === 'POST') {
       const safeCoverName = sanitizeFileName(String(fileName || '').replace(/^covers[/\\]/i, ''));
@@ -361,7 +395,8 @@ export async function handleStorageBookRoute(req, res, pathname, clientIp, userA
     }
 
     if (req.method === 'GET' || req.method === 'HEAD') {
-      const info = storageService.getCoverImagePath(fileName, targetUserFolder);
+      const exactOnly = isExactCoverRequest(req);
+      const info = storageService.getCoverImagePath(fileName, targetUserFolder, { exactOnly });
       if (!info) {
         if (req.method === 'HEAD') {
           setCorsHeaders(req, res);
@@ -390,11 +425,11 @@ export async function handleStorageBookRoute(req, res, pathname, clientIp, userA
     }
 
     if (req.method === 'DELETE') {
-      await withUserStorageLock(targetUserFolder, () =>
+      const deleted = await withUserStorageLock(targetUserFolder, () =>
         storageService.deleteCoverImage(fileName, targetUserFolder)
       );
       auditLogger.recordAccessLog({ ip: clientIp, userAgent, action: '🖼️ 표지 단일 삭제', target: `${fileName} (${targetUserFolder || 'root'})`, status: 200, user: authenticatedUserMemo });
-      sendJsonResponse(req, res, 200, { ok: true, fileName });
+      sendJsonResponse(req, res, 200, { ok: true, fileName, deleted });
       return true;
     }
   }
