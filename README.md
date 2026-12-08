@@ -7,6 +7,9 @@ EPUB Web Viewer 사용자를 위한 초경량 전용 Google OAuth Refresh Token 
 
 이 프로젝트는 **개인 서버에서 개인이 직접 사용하는 것을 주된 목적으로 합니다.**
 
+### 🖥️ 관리자 대시보드 미리보기 (Static Demo)
+   - 👉 **[관리자 제어 센터 라이브 데모 열기](https://ustaric.github.io/eepubwebview/)** *(Mock 데이터 기반 읽기 전용 데모)*
+
 ---
 
 ## 🐛 EPUB Web Viewer 피드백
