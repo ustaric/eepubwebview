@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>⚙️ EPUB Server 제어 센터 (Static Demo)</title>
+  <link rel="stylesheet" href="./demo.css">
+</head>
+<body>
+  <div class="demo-shell">
+    <!-- 🔒 정적 데모 모드 상단 안내 바 -->
+    <div class="demo-banner" role="region" aria-label="정적 데모 안내">
+      <div class="demo-banner-info">
+        <span class="demo-banner-pill">🔒 STATIC DEMO</span>
+        <span>실제 서버와 연결되지 않은 <strong>가상 데이터(Mock)</strong> 미리보기입니다. 모든 변경·저장·삭제는 브라우저 메모리 내에서만 시뮬레이션됩니다.</span>
+      </div>
+      <div class="demo-banner-actions">
+        <button type="button" class="btn-demo-mini" data-demo-action="preview-new-key">🎉 키 발급 알림 체험</button>
+        <button type="button" class="btn-demo-mini btn-demo-reset" data-demo-action="reset-demo">🔄 데모 초기화</button>
+      </div>
+    </div>
+
+    <!-- file:// 로컬 직접 실행 시 CORS 안내 폴백 (GitHub Pages/HTTP 서버에서는 자동 숨김) -->
+    <div id="demo-file-protocol-warning" class="alert alert-error" style="display: none;">
+      ⚠️ 로컬 <code>file://</code> 경로에서 직접 열어 ES 모듈 로드가 차단되었습니다. GitHub Pages 링크 또는 로컬 HTTP 서버(예: <code>npx serve docs</code>)로 열어주세요.
+    </div>
+
+    <div class="container">
+      <div class="header">
+        <div>
+          <h1>⚙️ EPUB Server 제어 센터</h1>
+          <p>Google OAuth 프록시 및 다중 사용자 스토리지 통합 관제</p>
+        </div>
+        <a href="#logout" class="btn-logout" data-demo-action="demo-logout">🔒 로그아웃</a>
+      </div>
+
+      <div id="demo-alert-banner"></div>
+
+      <div class="tab-nav" id="demo-tab-nav">
+        <button type="button" class="tab-btn active" id="tab-btn-dashboard" data-tab="dashboard">
+          <span>📊</span> 관제 대시보드
+        </button>
+        <button type="button" class="tab-btn" id="tab-btn-users" data-tab="users">
+          <span>👥</span> 사용자 관리
+        </button>
+        <button type="button" class="tab-btn" id="tab-btn-shared-folders" data-tab="shared-folders">
+          <span>📁</span> 공유 서재 관리
+        </button>
+        <button type="button" class="tab-btn" id="tab-btn-settings" data-tab="settings">
+          <span>⚙️</span> 시스템 설정
+        </button>
+      </div>
+
+      <div id="tab-content-dashboard" class="tab-content active"></div>
+      <div id="tab-content-users" class="tab-content"></div>
+      <div id="tab-content-shared-folders" class="tab-content"></div>
+      <div id="tab-content-settings" class="tab-content"></div>
+
+      <a href="#reader" class="btn-return" data-demo-action="demo-return">📖 EPUB 웹 서재로 돌아가기</a>
+    </div>
+  </div>
+
+  <!-- 공통 모달 마운트 영역 -->
+  <div id="demo-modals-root"></div>
+
+  <script>
+    window.addEventListener('DOMContentLoaded', function() {
+      if (window.location.protocol === 'file:') {
+        setTimeout(function() {
+          if (!window.__EPUB_DEMO_BOOTED__) {
+            var warnEl = document.getElementById('demo-file-protocol-warning');
+            if (warnEl) warnEl.style.display = 'block';
+          }
+        }, 400);
+      }
+    });
+  </script>
+  <script type="module" src="./src/demoApp.js"></script>
+</body>
+</html>
